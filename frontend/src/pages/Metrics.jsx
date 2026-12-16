@@ -1,19 +1,21 @@
-import { useEffect, useState, useRef } from 'react'
+import { useEffect, useState } from 'react'
 import { metricsSocket, api } from '../api'
 import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts'
 
 const MAX_POINTS = 30
 
 function fmt(bytes) {
+  if (!bytes) return '0 MB'
   if (bytes > 1e9) return `${(bytes / 1e9).toFixed(2)} GB`
   return `${(bytes / 1e6).toFixed(0)} MB`
 }
 
 function Gauge({ label, value, unit = '%', warn = 70, crit = 90 }) {
-  const color = value >= crit ? '#f87171' : value >= warn ? '#fbbf24' : '#6366f1'
+  const safeVal = Math.min(100, Math.max(0, Number(value) || 0))
+  const color = safeVal >= crit ? '#f87171' : safeVal >= warn ? '#fbbf24' : '#6366f1'
   const r = 40
   const circ = 2 * Math.PI * r
-  const fill = (value / 100) * circ
+  const fill = (safeVal / 100) * circ
 
   return (
     <div className="bg-[#1a1d27] border border-[#2a2d3e] rounded-xl p-5 flex flex-col items-center gap-2">
@@ -28,7 +30,7 @@ function Gauge({ label, value, unit = '%', warn = 70, crit = 90 }) {
           style={{ transition: 'stroke-dasharray 0.5s ease' }}
         />
         <text x="50" y="54" textAnchor="middle" fill="white" fontSize="16" fontWeight="bold">
-          {value}{unit}
+          {Math.round(safeVal * 10) / 10}{unit}
         </text>
       </svg>
       <p className="text-xs text-[#94a3b8] font-medium">{label}</p>
@@ -37,12 +39,13 @@ function Gauge({ label, value, unit = '%', warn = 70, crit = 90 }) {
 }
 
 function MiniBar({ value, color = '#6366f1' }) {
+  const safeVal = Math.max(0, Number(value) || 0)
   return (
     <div className="flex items-center gap-2 flex-1">
       <div className="flex-1 h-1.5 bg-[#2a2d3e] rounded-full overflow-hidden">
-        <div className="h-full rounded-full transition-all duration-500" style={{ width: `${Math.min(value, 100)}%`, backgroundColor: color }} />
+        <div className="h-full rounded-full transition-all duration-500" style={{ width: `${Math.min(safeVal, 100)}%`, backgroundColor: color }} />
       </div>
-      <span className="text-xs text-[#94a3b8] w-10 text-right">{value}%</span>
+      <span className="text-xs text-[#94a3b8] w-12 text-right">{safeVal}%</span>
     </div>
   )
 }
@@ -50,29 +53,36 @@ function MiniBar({ value, color = '#6366f1' }) {
 function ContainerMetrics() {
   const [containers, setContainers] = useState([])
   const [stats, setStats] = useState({})
-  const intervalRef = useRef(null)
-
-  async function fetchStats(list) {
-    const running = list.filter(c => c.status === 'running')
-    const results = await Promise.allSettled(
-      running.map(c => api.metrics.container(c.id))
-    )
-    const next = {}
-    results.forEach((r, i) => {
-      if (r.status === 'fulfilled') {
-        next[running[i].id] = r.value
-      }
-    })
-    setStats(next)
-  }
 
   useEffect(() => {
-    api.containers.list(true).then(list => {
-      setContainers(list)
-      fetchStats(list)
-      intervalRef.current = setInterval(() => fetchStats(list), 5000)
-    })
-    return () => clearInterval(intervalRef.current)
+    let cancelled = false
+
+    async function poll() {
+      try {
+        const list = await api.containers.list(true)
+        if (cancelled) return
+        setContainers(list)
+        const running = list.filter(c => c.status === 'running')
+        const results = await Promise.allSettled(
+          running.map(c => api.metrics.container(c.id))
+        )
+        if (cancelled) return
+        const next = {}
+        results.forEach((r, i) => {
+          if (r.status === 'fulfilled') {
+            next[running[i].id] = r.value
+          }
+        })
+        setStats(next)
+      } catch {}
+    }
+
+    poll()
+    const timer = setInterval(poll, 5000)
+    return () => {
+      cancelled = true
+      clearInterval(timer)
+    }
   }, [])
 
   const running = containers.filter(c => c.status === 'running')
@@ -171,10 +181,10 @@ export default function Metrics() {
             </div>
           </div>
 
-          {Object.keys(current.temperatures).length > 0 && (
+          {Object.keys(current.temperatures || {}).length > 0 && (
             <div className="bg-[#1a1d27] border border-[#2a2d3e] rounded-xl p-5">
               <h3 className="text-xs text-[#94a3b8] font-medium uppercase tracking-wider mb-3">Temperatura</h3>
-              <div className="flex gap-6">
+              <div className="flex gap-6 flex-wrap">
                 {Object.entries(current.temperatures).map(([k, v]) => (
                   <div key={k}>
                     <p className="text-xs text-[#64748b]">{k}</p>

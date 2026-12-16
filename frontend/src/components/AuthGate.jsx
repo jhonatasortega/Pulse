@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react'
 import { auth } from '../auth'
 import { api } from '../api'
-import { Eye, EyeOff, Lock, KeyRound, ShieldCheck, User } from 'lucide-react'
+import { Eye, EyeOff, Lock, KeyRound, ShieldCheck, User, RefreshCw } from 'lucide-react'
 
 function Background() {
   return (
@@ -11,6 +11,30 @@ function Background() {
       <div className="absolute -bottom-20 left-1/3 w-72 h-72 bg-blue-600/10 rounded-full blur-3xl animate-pulse" style={{ animationDelay: '2s' }} />
     </div>
   )
+}
+
+// ─── Apply server preferences to localStorage ────────────────────────────────
+async function applyServerPrefs() {
+  try {
+    const prefs = await api.users.getPreferences()
+    if (prefs.wallpaper_url) {
+      localStorage.setItem('pulse_wallpaper_url', prefs.wallpaper_url)
+      localStorage.removeItem('pulse_wallpaper_preset')
+    } else if (prefs.wallpaper_preset) {
+      localStorage.setItem('pulse_wallpaper_preset', prefs.wallpaper_preset)
+      localStorage.removeItem('pulse_wallpaper_url')
+    }
+    if (prefs.display_name) {
+      localStorage.setItem('pulse_display_name', prefs.display_name)
+    }
+    if (Array.isArray(prefs.dash_hidden)) {
+      localStorage.setItem('pulse_dash_hidden', JSON.stringify(prefs.dash_hidden))
+    }
+    if (prefs.dash_view) {
+      localStorage.setItem('pulse_dash_view', prefs.dash_view)
+    }
+    window.dispatchEvent(new Event('wallpaper-change'))
+  } catch {}
 }
 
 // ─── First-access: create admin user ─────────────────────────────────────────
@@ -23,7 +47,6 @@ function SetupUserScreen({ onDone }) {
   const [loading,     setLoading]     = useState(false)
   const [error,       setError]       = useState('')
 
-  // Auto-derive username from display name
   const derivedUser = displayName.toLowerCase().replace(/\s+/g, '_').replace(/[^a-z0-9_]/g, '') || 'admin'
 
   async function submit(e) {
@@ -59,19 +82,17 @@ function SetupUserScreen({ onDone }) {
       </div>
 
       <form onSubmit={submit} className="bg-white/5 backdrop-blur-xl border border-white/10 rounded-2xl p-6 shadow-2xl space-y-4">
-        {/* Display name — shown in greeting */}
         <div>
           <label className="text-xs text-white/50 mb-1.5 block">Seu nome</label>
           <div className="relative">
             <User size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-white/30" />
             <input type="text" value={displayName} onChange={e => setDisplayName(e.target.value)}
               placeholder="Ex: João Silva"
-              className="w-full bg-white/5 border border-white/10 rounded-xl pl-9 py-3 text-sm text-white placeholder-white/30 focus:outline-none focus:border-indigo-400/60 transition-colors"
+              className="w-full bg-white/5 border border-white/10 rounded-xl pl-9 pr-4 py-3 text-sm text-white placeholder-white/30 focus:outline-none focus:border-indigo-400/60 transition-colors"
               autoFocus />
           </div>
         </div>
 
-        {/* Username — auto-derived, editable */}
         <div>
           <label className="text-xs text-white/50 mb-1.5 block">Login <span className="text-white/25">(preenchido automaticamente)</span></label>
           <input type="text" value={username} onChange={e => setUsername(e.target.value)}
@@ -82,7 +103,7 @@ function SetupUserScreen({ onDone }) {
           <label className="text-xs text-white/50 mb-1.5 block">Senha</label>
           <input type={show ? 'text' : 'password'} value={password}
             onChange={e => setPassword(e.target.value)} placeholder="Mínimo 8 caracteres"
-            className={inp} />
+            className={`${inp} pr-10`} />
           <button type="button" onClick={() => setShow(s => !s)}
             className="absolute right-3 bottom-3 text-white/30 hover:text-white/70 transition-colors">
             {show ? <EyeOff size={16} /> : <Eye size={16} />}
@@ -118,101 +139,6 @@ function SetupUserScreen({ onDone }) {
   )
 }
 
-// ─── First-access: API-key setup (legacy single-user mode) ───────────────────
-function SetupKeyScreen({ onDone }) {
-  const [key, setKey]         = useState('')
-  const [confirm, setConfirm] = useState('')
-  const [show, setShow]       = useState(false)
-  const [loading, setLoading] = useState(false)
-  const [error, setError]     = useState('')
-
-  async function submit(e) {
-    e.preventDefault()
-    if (key !== confirm) { setError('As chaves não coincidem'); return }
-    if (key.length < 8)  { setError('Mínimo 8 caracteres');    return }
-    setLoading(true); setError('')
-    try {
-      await api.auth.setup(key)
-      auth.setKey(key, true)
-      onDone()
-    } catch (err) {
-      setError(err.message)
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  const inp = "w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-sm text-white placeholder-white/30 focus:outline-none focus:border-indigo-400/60 transition-colors"
-
-  return (
-    <div className="w-full max-w-sm mx-4">
-      <div className="text-center mb-8">
-        <div className="inline-flex items-center justify-center w-16 h-16 rounded-2xl bg-indigo-500/20 border border-indigo-400/30 mb-4">
-          <ShieldCheck size={28} className="text-indigo-300" />
-        </div>
-        <h1 className="text-2xl font-bold text-white">Bem-vindo ao Pulse</h1>
-        <p className="text-sm text-white/50 mt-2">Configure uma senha para proteger sua instância</p>
-      </div>
-
-      <form onSubmit={submit} className="bg-white/5 backdrop-blur-xl border border-white/10 rounded-2xl p-6 shadow-2xl space-y-4">
-        <div className="relative">
-          <label className="text-xs text-white/50 mb-1.5 block">Criar senha</label>
-          <input type={show ? 'text' : 'password'} value={key}
-            onChange={e => setKey(e.target.value)} placeholder="Mínimo 8 caracteres"
-            className={inp} autoFocus />
-          <button type="button" onClick={() => setShow(s => !s)}
-            className="absolute right-3 bottom-3 text-white/30 hover:text-white/70 transition-colors">
-            {show ? <EyeOff size={16} /> : <Eye size={16} />}
-          </button>
-        </div>
-
-        <div>
-          <label className="text-xs text-white/50 mb-1.5 block">Confirmar senha</label>
-          <input type={show ? 'text' : 'password'} value={confirm}
-            onChange={e => setConfirm(e.target.value)} placeholder="Repita a senha"
-            className={inp} />
-        </div>
-
-        {key.length > 0 && (
-          <div className="flex gap-1 items-center">
-            {[4, 8, 12, 16].map(n => (
-              <div key={n} className={`flex-1 h-1 rounded-full transition-all ${key.length >= n ? (key.length >= 16 ? 'bg-green-400' : key.length >= 8 ? 'bg-yellow-400' : 'bg-red-400') : 'bg-white/10'}`} />
-            ))}
-            <span className="text-[10px] text-white/40 ml-2">
-              {key.length < 8 ? 'fraca' : key.length < 12 ? 'boa' : 'forte'}
-            </span>
-          </div>
-        )}
-
-        {error && <p className="text-xs text-red-400">{error}</p>}
-
-        <button type="submit" disabled={!key || !confirm || loading}
-          className="w-full py-3 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-sm font-semibold transition-colors disabled:opacity-40">
-          {loading ? 'Configurando...' : 'Criar senha e entrar'}
-        </button>
-      </form>
-    </div>
-  )
-}
-
-// ─── Apply server preferences to localStorage ────────────────────────────────
-async function applyServerPrefs() {
-  try {
-    const prefs = await api.users.getPreferences()
-    if (prefs.wallpaper_url) {
-      localStorage.setItem('pulse_wallpaper_url', prefs.wallpaper_url)
-      localStorage.removeItem('pulse_wallpaper_preset')
-    } else if (prefs.wallpaper_preset) {
-      localStorage.setItem('pulse_wallpaper_preset', prefs.wallpaper_preset)
-      localStorage.removeItem('pulse_wallpaper_url')
-    }
-    if (prefs.display_name) {
-      localStorage.setItem('pulse_display_name', prefs.display_name)
-    }
-    window.dispatchEvent(new Event('wallpaper-change'))
-  } catch {}
-}
-
 // ─── Multi-user login screen ──────────────────────────────────────────────────
 function LoginUserScreen({ onDone }) {
   const [username, setUsername] = useState('')
@@ -226,7 +152,7 @@ function LoginUserScreen({ onDone }) {
     e.preventDefault()
     setLoading(true); setError('')
     try {
-      const user = await api.auth.login(username, password)
+      const user = await api.auth.login(username.trim(), password)
       auth.setUser(user, remember)
       auth.setPass(password, remember)
       await applyServerPrefs()
@@ -255,7 +181,7 @@ function LoginUserScreen({ onDone }) {
             <User size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-white/30" />
             <input type="text" value={username} onChange={e => setUsername(e.target.value)}
               placeholder="admin"
-              className="w-full bg-white/5 border border-white/10 rounded-xl pl-9 py-3 text-sm text-white placeholder-white/30 focus:outline-none focus:border-indigo-400/60 transition-colors"
+              className="w-full bg-white/5 border border-white/10 rounded-xl pl-9 pr-4 py-3 text-sm text-white placeholder-white/30 focus:outline-none focus:border-indigo-400/60 transition-colors"
               autoFocus />
           </div>
         </div>
@@ -287,7 +213,7 @@ function LoginUserScreen({ onDone }) {
           </div>
         )}
 
-        <button type="submit" disabled={!username || !password || loading}
+        <button type="submit" disabled={!username.trim() || !password || loading}
           className="w-full py-3 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-sm font-semibold transition-colors disabled:opacity-40">
           {loading ? 'Entrando...' : 'Entrar'}
         </button>
@@ -373,50 +299,80 @@ function LoginKeyScreen({ onDone }) {
 
 // ─── AuthGate ─────────────────────────────────────────────────────────────────
 export default function AuthGate({ children }) {
-  const [status, setStatus]     = useState(null)
-  const [verified, setVerified] = useState(false)
+  const [status, setStatus]       = useState(null)
+  const [checking, setChecking]   = useState(true)
+  const [bootError, setBootError] = useState('')
+  const [verified, setVerified]   = useState(false)
+
+  function checkStatus() {
+    setChecking(true)
+    setBootError('')
+    api.auth.status()
+      .then(s => {
+        setStatus(s)
+
+        if (!s.auth_enabled && !s.setup_required) {
+          setVerified(true)
+          setChecking(false)
+          return
+        }
+
+        if (s.multi_user) {
+          const user = auth.getUser()
+          const pass = auth.getPass()
+          const remember = auth.isRemembered()
+          if (user && pass) {
+            api.auth.login(user.username, pass)
+              .then(async u => {
+                auth.setUser(u, remember)
+                auth.setPass(pass, remember)
+                await applyServerPrefs()
+                setVerified(true)
+              })
+              .catch(() => auth.clear())
+              .finally(() => setChecking(false))
+            return
+          }
+          setChecking(false)
+          return
+        }
+
+        const storedKey = auth.getKey()
+        if (storedKey) {
+          api.auth.verify()
+            .then(() => setVerified(true))
+            .catch(() => auth.clear())
+            .finally(() => setChecking(false))
+          return
+        }
+        setChecking(false)
+      })
+      .catch(err => {
+        setBootError(err.message || 'Não foi possível conectar ao servidor Pulse')
+        setChecking(false)
+      })
+  }
 
   useEffect(() => {
-    api.auth.status().then(s => {
-      setStatus(s)
-
-      // No auth required at all
-      if (!s.auth_enabled && !s.setup_required) {
-        setVerified(true)
-        return
-      }
-
-      // Multi-user mode: check stored credentials
-      if (s.multi_user) {
-        const user = auth.getUser()
-        const pass = auth.getPass()
-        if (user && pass) {
-          api.auth.login(user.username, pass)
-            .then(async u => {
-              auth.setUser(u, true)
-              auth.setPass(pass, true)
-              await applyServerPrefs()
-              setVerified(true)
-            })
-            .catch(() => auth.clear())
-        }
-        return
-      }
-
-      // API-key mode: check stored key
-      const storedKey = auth.getKey()
-      if (storedKey) {
-        api.auth.verify()
-          .then(() => setVerified(true))
-          .catch(() => auth.clear())
-      }
-    })
+    checkStatus()
   }, [])
 
-  if (status === null) {
+  if (checking) {
     return (
       <div className="flex h-screen items-center justify-center bg-[#0f1117]">
         <div className="w-2 h-2 rounded-full bg-indigo-500 animate-ping" />
+      </div>
+    )
+  }
+
+  if (bootError || status === null) {
+    return (
+      <div className="flex h-screen flex-col items-center justify-center gap-4 bg-[#0f1117] px-4 text-center">
+        <p className="text-sm text-red-400">{bootError || 'Erro ao verificar status do servidor'}</p>
+        <button onClick={checkStatus}
+          className="flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-medium">
+          <RefreshCw size={14} /> Tentar novamente
+        </button>
       </div>
     )
   }

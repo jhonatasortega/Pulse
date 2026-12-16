@@ -35,12 +35,14 @@ echo -e "   ${CYAN}⚙  Configuration${RESET}"
 DATA_DIR="${PULSE_DATA_DIR:-/app/data}"
 echo -e "   ${GRAY}├─${RESET} Data directory  ${WHITE}${DATA_DIR}${RESET}"
 
-if [ -n "${PULSE_API_KEY}" ]; then
+if [ -f "${DATA_DIR}/users.json" ] && [ -s "${DATA_DIR}/users.json" ] && [ "$(cat "${DATA_DIR}/users.json")" != "{}" ]; then
+  echo -e "   ${GRAY}├─${RESET} Auth             ${GREEN}enabled (multi-user RBAC)${RESET}"
+elif [ -n "${PULSE_API_KEY}" ]; then
   echo -e "   ${GRAY}├─${RESET} Auth             ${GREEN}enabled (env var)${RESET}"
 elif [ -f "${DATA_DIR}/auth.json" ]; then
   echo -e "   ${GRAY}├─${RESET} Auth             ${GREEN}enabled (saved key)${RESET}"
 else
-  echo -e "   ${GRAY}├─${RESET} Auth             ${YELLOW}disabled — open access${RESET}"
+  echo -e "   ${GRAY}├─${RESET} Auth             ${YELLOW}first-access setup required${RESET}"
 fi
 
 echo -e "   ${GRAY}└─${RESET} Port             ${WHITE}3000${RESET}"
@@ -67,5 +69,5 @@ echo ""
 echo -e "   ${GRAY}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${RESET}"
 echo ""
 
-# ─── Launch ───────────────────────────────────────────────────────────────────
-exec uvicorn main:app --host 0.0.0.0 --port 3000 --log-level info
+# ─── Launch (disable raw access-log query printing so WS auth params stay private) ─
+exec uvicorn main:app --host 0.0.0.0 --port 3000 --log-level info --no-access-log

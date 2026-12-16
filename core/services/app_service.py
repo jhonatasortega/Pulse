@@ -1,13 +1,78 @@
 import os
 import re
 import json
+import shutil
+import tempfile
+import threading
 import yaml
 from pathlib import Path
 from typing import Optional
 from . import docker_service
 
-TEMPLATES_DIR = "/app/apps/templates"
-DATA_DIR = "/app/data/apps"
+_BASE_DATA_DIR = os.getenv("PULSE_DATA_DIR", "/app/data").rstrip("/")
+TEMPLATES_DIR = os.getenv("PULSE_TEMPLATES_DIR", "/app/apps/templates")
+if not os.path.exists(TEMPLATES_DIR):
+    _local_tmpl = Path(__file__).resolve().parent.parent.parent / "apps" / "templates"
+    if _local_tmpl.exists():
+        TEMPLATES_DIR = str(_local_tmpl)
+
+DATA_DIR = f"{_BASE_DATA_DIR}/apps"
+_STATE_LOCK = threading.Lock()
+
+_FILE_LIKE_EXTS = {
+    ".db", ".sqlite", ".sqlite3", ".yml", ".yaml", ".json", ".conf",
+    ".cfg", ".ini", ".toml", ".env", ".txt", ".pem", ".crt", ".key", ".sock",
+}
+
+
+def resolve_app_volume_path(raw_host_path: str, app_folder: str, bind_path: str = "") -> str:
+    """
+    Prepare local storage inside /app/data/apps/<app_folder>/... when path is relative (./...),
+    avoid turning single-file or socket mounts into directories, and return the real HOST path
+    for the Docker daemon.
+    """
+    raw = (raw_host_path or "").strip()
+    host_base = docker_service.get_host_data_dir(_BASE_DATA_DIR)
+
+    if raw == ".":
+        rel = ""
+    elif raw.startswith("./"):
+        rel = raw[2:].lstrip("/")
+    else:
+        rel = None
+
+    if rel is not None:
+        local_path = os.path.normpath(os.path.join(DATA_DIR, app_folder, rel))
+        host_path = os.path.normpath(os.path.join(host_base, "apps", app_folder, rel))
+    elif raw.startswith(DATA_DIR + "/") or raw == DATA_DIR:
+        suffix = raw[len(DATA_DIR):].lstrip("/")
+        local_path = os.path.normpath(os.path.join(DATA_DIR, suffix))
+        host_path = os.path.normpath(os.path.join(host_base, "apps", suffix))
+    else:
+        local_path = raw
+        host_path = raw
+
+    # Never call makedirs on existing files/sockets (e.g. /var/run/docker.sock) or /host,/dev,/proc,/sys
+    if local_path.startswith(("/var/run/", "/run/", "/dev/", "/proc/", "/sys/")):
+        return host_path
+
+    if not os.path.exists(local_path):
+        ext = Path(local_path).suffix.lower() or Path(bind_path).suffix.lower()
+        if ext in _FILE_LIKE_EXTS:
+            parent = os.path.dirname(local_path)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            try:
+                Path(local_path).touch(exist_ok=True)
+            except OSError:
+                pass
+        else:
+            try:
+                os.makedirs(local_path, exist_ok=True)
+            except OSError:
+                pass
+
+    return host_path
 
 
 def list_templates() -> list:
@@ -15,22 +80,24 @@ def list_templates() -> list:
     path = Path(TEMPLATES_DIR)
     if not path.exists():
         return templates
-    for f in path.glob("*.yml"):
+    for f in sorted(path.glob("*.yml")):
         try:
-            with open(f) as fp:
+            with open(f, encoding="utf-8") as fp:
                 t = yaml.safe_load(fp)
-                t["_file"] = f.stem
-                templates.append(t)
+                if isinstance(t, dict):
+                    t["_file"] = f.stem
+                    templates.append(t)
         except Exception as e:
             print(f"[AppService] Failed to load template {f}: {e}")
     return templates
 
 
 def get_template(app_id: str) -> Optional[dict]:
-    path = Path(TEMPLATES_DIR) / f"{app_id}.yml"
+    safe_id = Path(app_id).name
+    path = Path(TEMPLATES_DIR) / f"{safe_id}.yml"
     if not path.exists():
         return None
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         return yaml.safe_load(f)
 
 
@@ -38,114 +105,208 @@ def get_installed_apps() -> list:
     path = Path(DATA_DIR)
     path.mkdir(parents=True, exist_ok=True)
     apps = []
-    for f in path.glob("*.json"):
-        try:
-            with open(f) as fp:
-                apps.append(json.load(fp))
-        except Exception:
-            pass
+    with _STATE_LOCK:
+        for f in sorted(path.glob("*.json")):
+            try:
+                with open(f, encoding="utf-8") as fp:
+                    apps.append(json.load(fp))
+            except Exception:
+                pass
     return apps
 
 
 def get_installed_app(app_id: str) -> Optional[dict]:
-    path = Path(DATA_DIR) / f"{app_id}.json"
-    if not path.exists():
-        return None
-    with open(path) as f:
-        return json.load(f)
+    safe_id = Path(app_id).name
+    path = Path(DATA_DIR) / f"{safe_id}.json"
+    with _STATE_LOCK:
+        if not path.exists():
+            return None
+        try:
+            with open(path, encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return None
 
 
 def save_app_state(app_id: str, data: dict):
+    safe_id = Path(app_id).name
     path = Path(DATA_DIR)
-    path.mkdir(parents=True, exist_ok=True)
-    with open(path / f"{app_id}.json", "w") as f:
-        json.dump(data, f, indent=2)
+    with _STATE_LOCK:
+        path.mkdir(parents=True, exist_ok=True)
+        target = path / f"{safe_id}.json"
+        fd, tmp_path = tempfile.mkstemp(dir=str(path), suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_path, target)
+        except Exception:
+            if os.path.exists(tmp_path):
+                os.unlink(tmp_path)
+            raise
 
 
 def delete_app_state(app_id: str):
-    path = Path(DATA_DIR) / f"{app_id}.json"
-    if path.exists():
-        path.unlink()
+    safe_id = Path(app_id).name
+    path = Path(DATA_DIR) / f"{safe_id}.json"
+    with _STATE_LOCK:
+        if path.exists():
+            path.unlink()
 
 
-def _container_name(template: dict) -> str:
-    """Derive a clean container name from the app's display name."""
-    display = template.get("name") or template.get("id", "app")
-    slug = re.sub(r'[^a-z0-9]+', '-', display.lower()).strip('-')
-    return f"pulse_{slug}"
+def container_name_for(template_or_name: dict | str) -> str:
+    """Derive a clean Docker-safe container name from display name or string."""
+    if isinstance(template_or_name, dict):
+        display = template_or_name.get("name") or template_or_name.get("id", "app")
+        slug = re.sub(r"[^a-z0-9]+", "-", str(display).lower()).strip("-") or "app"
+        return f"pulse_{slug}"
+    slug = re.sub(r"[^a-zA-Z0-9_.-]+", "-", str(template_or_name)).strip("-.")
+    return slug or "pulse_custom_app"
 
 
-def _build_run_config(template: dict, overrides: dict = None) -> dict:
+def _parse_port_spec(spec) -> Optional[tuple[str, int | tuple[str, int]]]:
+    """Parse '8080:80', '8080:80/udp', or '127.0.0.1:8080:80' into docker-py ports entry."""
+    s = str(spec).strip().strip("\"'")
+    if not s or ":" not in s:
+        return None
+    proto = "tcp"
+    if "/" in s:
+        s, proto = s.rsplit("/", 1)
+        proto = proto.lower().strip() or "tcp"
+    parts = s.split(":")
+    try:
+        if len(parts) == 2:
+            host_port, container_port = int(parts[0]), parts[1].strip()
+            return f"{container_port}/{proto}", host_port
+        if len(parts) == 3:
+            host_ip, host_port, container_port = parts[0].strip(), int(parts[1]), parts[2].strip()
+            binding = (host_ip, host_port) if host_ip and host_ip != "0.0.0.0" else host_port
+            return f"{container_port}/{proto}", binding
+    except ValueError:
+        return None
+    return None
+
+
+def _extract_webui(template: dict, ports: dict) -> tuple[str, str]:
+    webui_port = str(template.get("webui_port") or "").strip()
+    webui_path = str(template.get("webui_path") or "").strip()
+    links = template.get("links") or []
+    if not webui_port and links and isinstance(links[0], dict):
+        webui_port = str(links[0].get("port") or "").strip()
+        if not webui_path:
+            webui_path = str(links[0].get("path") or "/").strip()
+    if not webui_port and ports:
+        first_binding = next(iter(ports.values()))
+        webui_port = str(first_binding[1] if isinstance(first_binding, tuple) else first_binding)
+    return webui_port, (webui_path or "/")
+
+
+def _build_run_config(template: dict, overrides: dict = None, restart_override: str = None) -> dict:
     overrides = overrides or {}
     docker_cfg = template.get("docker", {})
 
-    # Parse ports: "8080:80" -> {"80/tcp": 8080}
     ports = {}
-    for p in docker_cfg.get("ports", []):
-        host_port, container_port = p.split(":")
-        ports[container_port] = int(host_port)
+    for p in docker_cfg.get("ports", []) or []:
+        parsed = _parse_port_spec(p)
+        if parsed:
+            ports[parsed[0]] = parsed[1]
 
-    # Parse volumes: "./data:/data" -> {"/app/data/APP_ID/data": {"bind": "/data", "mode": "rw"}}
     volumes = {}
     app_id = template["id"]
-    for v in docker_cfg.get("volumes", []):
+    for v in docker_cfg.get("volumes", []) or []:
+        if not isinstance(v, str) or ":" not in v:
+            continue
         parts = v.split(":")
-        host_path = parts[0].replace("./", f"{DATA_DIR}/{app_id}/")
-        bind_path = parts[1]
-        mode = parts[2] if len(parts) > 2 else "rw"
-        os.makedirs(host_path, exist_ok=True)
+        if len(parts) < 2:
+            continue
+        raw_host, bind_path = parts[0].strip(), parts[1].strip()
+        mode = parts[2].strip() if len(parts) > 2 and parts[2].strip() else "rw"
+        if not raw_host or not bind_path:
+            continue
+        host_path = resolve_app_volume_path(raw_host, app_id, bind_path)
         volumes[host_path] = {"bind": bind_path, "mode": mode}
 
-    # Parse environment
     environment = {}
-    for e in docker_cfg.get("env", []):
-        if "=" in e:
+    for e in docker_cfg.get("env", []) or []:
+        if isinstance(e, str) and "=" in e:
             k, v = e.split("=", 1)
-            environment[k] = overrides.get(k, v)
+            environment[k] = v
+    # Merge all user overrides (including newly added keys)
+    for k, v in overrides.items():
+        if str(k).strip():
+            environment[str(k).strip()] = "" if v is None else str(v)
 
     icon_url = template.get("icon_url", "")
+    webui_port, webui_path = _extract_webui(template, ports)
 
     return {
         "image": docker_cfg.get("image"),
-        "name": _container_name(template),
+        "name": container_name_for(template),
         "ports": ports,
         "volumes": volumes,
         "environment": environment,
-        "restart": docker_cfg.get("restart", "unless-stopped"),
+        "network": docker_cfg.get("network"),
+        "restart": restart_override or docker_cfg.get("restart", "unless-stopped"),
         "labels": {
             "pulse.managed": "true",
             "pulse.app": app_id,
-            "pulse.icon": icon_url,
+            "pulse.icon": icon_url or "",
             "pulse.display_name": template.get("name", ""),
+            "pulse.webui_port": webui_port,
+            "pulse.webui_path": webui_path,
         },
     }
 
 
-def install_app(app_id: str, env_overrides: dict = None, template_override: dict = None) -> dict:
-    template = template_override or get_template(app_id)
+def resolve_template(app_id: str) -> Optional[dict]:
+    template = get_template(app_id)
     if not template:
-        # Try store
         from . import store_service
         store_apps = {a["id"]: a for a in store_service.fetch_store_apps()}
         template = store_apps.get(app_id)
+    return template
+
+
+def install_app(
+    app_id: str,
+    env_overrides: dict = None,
+    template_override: dict = None,
+    allow_installing_overwrite: bool = False,
+) -> dict:
+    template = template_override or resolve_template(app_id)
     if not template:
         raise ValueError(f"Template '{app_id}' not found")
 
     existing = get_installed_app(app_id)
     if existing:
-        raise ValueError(f"App '{app_id}' is already installed")
+        if not (allow_installing_overwrite and existing.get("status") in ("installing", "error")):
+            if existing.get("status") != "error":
+                raise ValueError(f"App '{app_id}' is already installed")
 
-    # Pull image first
     docker_cfg = template.get("docker", {})
-    docker_service.pull_image(docker_cfg["image"])
+    image = (docker_cfg.get("image") or "").strip()
+    if not image:
+        raise ValueError(f"App '{app_id}' has no Docker image configured")
+
+    docker_service.pull_image(image)
 
     run_config = _build_run_config(template, env_overrides)
+    # Remove any leftover dead container with the same target name from a previous failed attempt
+    try:
+        old = docker_service.get_container(run_config["name"])
+        if (old.labels or {}).get("pulse.app") == app_id:
+            old.remove(force=True)
+    except Exception:
+        pass
+
     container = docker_service.run_container(run_config)
 
     state = {
         "id": app_id,
         "name": template["name"],
         "version": template.get("version", "latest"),
+        "icon_url": template.get("icon_url", ""),
         "container_id": container["full_id"],
         "container_name": container["name"],
         "status": container["status"],
@@ -157,57 +318,82 @@ def install_app(app_id: str, env_overrides: dict = None, template_override: dict
 
 
 def update_app(app_id: str) -> dict:
-    """Pull latest image and recreate the container with the same config."""
+    """Pull latest image and recreate the container with the same config (supports store & custom apps)."""
     state = get_installed_app(app_id)
     if not state:
         raise ValueError(f"App '{app_id}' is not installed")
 
-    template = state["template"]
-    docker_cfg = template.get("docker", {})
-    image = docker_cfg["image"]
+    is_custom = state.get("is_custom") or ("config" in state and "template" not in state)
+    if is_custom:
+        run_config = dict(state["config"])
+        image = run_config["image"]
+    else:
+        template = state["template"]
+        image = template.get("docker", {}).get("image")
+        run_config = _build_run_config(template, state.get("env_overrides", {}), state.get("restart_policy"))
 
-    # Pull latest image
+    if not image:
+        raise ValueError(f"No image found for app '{app_id}'")
+
     docker_service.pull_image(image)
 
-    # Stop and remove current container
+    cname = state.get("container_name") or run_config.get("name") or f"pulse_{app_id}"
     try:
-        docker_service.remove_container(state.get("container_name", f"pulse_{app_id}"), force=True)
-    except Exception as e:
-        print(f"[AppService] Remove before update warning: {e}")
-
-    # Recreate with same env overrides
-    run_config = _build_run_config(template, state.get("env_overrides", {}))
-    container = docker_service.run_container(run_config)
+        # Prefer non-destructive recreate if container exists
+        existing_cfg = docker_service.get_container_config(cname)
+        env_to_use = run_config.get("environment") or existing_cfg.get("env") or {}
+        restart_to_use = run_config.get("restart") or existing_cfg.get("restart_policy")
+        container = docker_service.recreate_container(cname, env_to_use, restart_to_use)
+    except Exception:
+        try:
+            docker_service.remove_container(cname, force=True)
+        except Exception:
+            pass
+        container = docker_service.run_container(run_config)
 
     state["container_id"] = container["full_id"]
     state["container_name"] = container["name"]
     state["status"] = container["status"]
+    state.pop("error", None)
     save_app_state(app_id, state)
     return state
 
 
-def reconfigure_app(app_id: str, new_env: dict) -> dict:
-    """Update env vars and recreate the container."""
+def reconfigure_app(app_id: str, new_env: dict, restart_policy: Optional[str] = None) -> dict:
+    """Update env vars / restart policy and recreate the container."""
     state = get_installed_app(app_id)
     if not state:
         raise ValueError(f"App '{app_id}' is not installed")
 
-    template = state["template"]
+    cname = state.get("container_name")
+    is_custom = state.get("is_custom") or ("config" in state and "template" not in state)
 
-    # Stop and remove current container
     try:
-        docker_service.remove_container(state.get("container_name", f"pulse_{app_id}"), force=True)
-    except Exception as e:
-        print(f"[AppService] Remove before reconfig warning: {e}")
-
-    # Merge: base env from template + new overrides
-    run_config = _build_run_config(template, new_env)
-    container = docker_service.run_container(run_config)
+        if cname:
+            container = docker_service.recreate_container(cname, new_env, restart_policy)
+        else:
+            raise ValueError("Container missing, recreating from template")
+    except Exception:
+        if is_custom:
+            run_config = dict(state["config"])
+            run_config["environment"] = new_env
+            if restart_policy:
+                run_config["restart"] = restart_policy
+        else:
+            run_config = _build_run_config(state["template"], new_env, restart_policy)
+        container = docker_service.run_container(run_config)
 
     state["container_id"] = container["full_id"]
     state["container_name"] = container["name"]
     state["status"] = container["status"]
     state["env_overrides"] = new_env
+    if restart_policy:
+        state["restart_policy"] = restart_policy
+    if is_custom and isinstance(state.get("config"), dict):
+        state["config"]["environment"] = new_env
+        if restart_policy:
+            state["config"]["restart"] = restart_policy
+    state.pop("error", None)
     save_app_state(app_id, state)
     return state
 
@@ -217,17 +403,19 @@ def uninstall_app(app_id: str, remove_data: bool = False) -> dict:
     if not state:
         raise ValueError(f"App '{app_id}' is not installed")
 
-    try:
-        docker_service.remove_container(state.get("container_name", f"pulse_{app_id}"), force=True)
-    except Exception as e:
-        print(f"[AppService] Container removal warning: {e}")
+    cname = state.get("container_name")
+    if cname:
+        try:
+            docker_service.remove_container(cname, force=True)
+        except Exception as e:
+            print(f"[AppService] Container removal warning: {e}")
 
     delete_app_state(app_id)
 
     if remove_data:
-        import shutil
-        data_path = Path(DATA_DIR) / app_id
+        safe_id = Path(app_id).name
+        data_path = Path(DATA_DIR) / safe_id
         if data_path.exists():
-            shutil.rmtree(data_path)
+            shutil.rmtree(data_path, ignore_errors=True)
 
     return {"uninstalled": app_id}

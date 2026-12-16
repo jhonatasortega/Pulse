@@ -1,29 +1,81 @@
 import docker
 import os
+import socket
+import threading
 from typing import Optional
 
 _client: docker.DockerClient | None = None
+_client_lock = threading.Lock()
+_host_data_dir: str | None = None
 
 
 def get_client() -> docker.DockerClient:
     global _client
-    if _client is None:
-        _client = docker.DockerClient(base_url="unix:///var/run/docker.sock")
+    with _client_lock:
+        if _client is None:
+            _client = docker.DockerClient(base_url=os.getenv("DOCKER_HOST", "unix:///var/run/docker.sock"))
+        return _client
+
+
+def _reset_client() -> docker.DockerClient:
+    global _client
+    with _client_lock:
+        if _client is not None:
+            try:
+                _client.close()
+            except Exception:
+                pass
+        _client = docker.DockerClient(base_url=os.getenv("DOCKER_HOST", "unix:///var/run/docker.sock"))
+        return _client
+
+
+def get_host_data_dir(container_data_dir: str = "/app/data") -> str:
+    """Resolve the host filesystem path corresponding to /app/data inside pulse_backend."""
+    global _host_data_dir
+    if _host_data_dir:
+        return _host_data_dir
+
+    env_override = os.getenv("PULSE_HOST_DATA_DIR")
+    if env_override:
+        _host_data_dir = env_override.rstrip("/")
+        return _host_data_dir
+
     try:
-        _client.ping()
+        client = get_client()
+        candidates = [os.getenv("HOSTNAME", ""), socket.gethostname(), "pulse_backend"]
+        for cand in candidates:
+            if not cand:
+                continue
+            try:
+                c = client.containers.get(cand)
+                for m in c.attrs.get("Mounts", []):
+                    dest = (m.get("Destination") or "").rstrip("/")
+                    src = (m.get("Source") or "").rstrip("/")
+                    if dest == container_data_dir.rstrip("/") and src:
+                        _host_data_dir = src
+                        return _host_data_dir
+            except Exception:
+                continue
     except Exception:
-        _client = docker.DockerClient(base_url="unix:///var/run/docker.sock")
-    return _client
+        pass
+
+    _host_data_dir = container_data_dir.rstrip("/")
+    return _host_data_dir
+
+
+def _is_core_container(c) -> bool:
+    labels = c.labels or {}
+    return labels.get("pulse.core") == "true" or c.name == "pulse_backend"
 
 
 def serialize_container(c) -> dict:
     ports = {}
-    if c.ports:
-        for container_port, bindings in c.ports.items():
+    raw_ports = c.ports or (c.attrs.get("NetworkSettings", {}).get("Ports") or {})
+    if raw_ports:
+        for container_port, bindings in raw_ports.items():
             if bindings:
-                ports[container_port] = [b["HostPort"] for b in bindings]
+                ports[container_port] = [b["HostPort"] for b in bindings if b.get("HostPort")]
 
-    # Evitar chamadas N+1 para 'c.image' e pegar diretamente dos atributos, que é mais rápido
     image_name = c.attrs.get("Config", {}).get("Image", "unknown")
 
     return {
@@ -35,14 +87,20 @@ def serialize_container(c) -> dict:
         "state": c.attrs.get("State", {}),
         "ports": ports,
         "created": c.attrs.get("Created", ""),
-        "labels": c.labels,
+        "labels": c.labels or {},
     }
 
 
 def list_containers(all: bool = True) -> list:
-    client = get_client()
+    try:
+        client = get_client()
+        containers = client.containers.list(all=all)
+    except Exception:
+        client = _reset_client()
+        containers = client.containers.list(all=all)
+
     result = []
-    for c in client.containers.list(all=all):
+    for c in containers:
         try:
             result.append(serialize_container(c))
         except Exception as e:
@@ -51,8 +109,12 @@ def list_containers(all: bool = True) -> list:
 
 
 def get_container(name_or_id: str):
-    client = get_client()
-    return client.containers.get(name_or_id)
+    try:
+        return get_client().containers.get(name_or_id)
+    except docker.errors.NotFound:
+        raise
+    except Exception:
+        return _reset_client().containers.get(name_or_id)
 
 
 def start_container(name_or_id: str) -> dict:
@@ -64,6 +126,8 @@ def start_container(name_or_id: str) -> dict:
 
 def stop_container(name_or_id: str) -> dict:
     c = get_container(name_or_id)
+    if _is_core_container(c):
+        raise ValueError("Cannot stop Pulse core container")
     c.stop()
     c.reload()
     return serialize_container(c)
@@ -71,6 +135,8 @@ def stop_container(name_or_id: str) -> dict:
 
 def restart_container(name_or_id: str) -> dict:
     c = get_container(name_or_id)
+    if _is_core_container(c):
+        raise ValueError("Cannot restart Pulse core container from dashboard")
     c.restart()
     c.reload()
     return serialize_container(c)
@@ -78,6 +144,8 @@ def restart_container(name_or_id: str) -> dict:
 
 def remove_container(name_or_id: str, force: bool = False) -> dict:
     c = get_container(name_or_id)
+    if _is_core_container(c):
+        raise ValueError("Cannot remove Pulse core container")
     name = c.name
     c.remove(force=force)
     return {"removed": name}
@@ -103,9 +171,10 @@ def get_container_config(name_or_id: str) -> dict:
     ports = {}
     for container_port, bindings in port_bindings.items():
         if bindings:
-            ports[container_port] = bindings[0]["HostPort"]
+            ports[container_port] = bindings[0].get("HostPort", "")
 
-    restart = attrs.get("HostConfig", {}).get("RestartPolicy", {})
+    restart = attrs.get("HostConfig", {}).get("RestartPolicy", {}) or {}
+    restart_name = restart.get("Name") or "no"
     binds = attrs.get("HostConfig", {}).get("Binds") or []
 
     return {
@@ -114,47 +183,59 @@ def get_container_config(name_or_id: str) -> dict:
         "image": attrs.get("Config", {}).get("Image", ""),
         "env": env,
         "ports": ports,
-        "restart_policy": restart.get("Name", "no"),
+        "restart_policy": restart_name,
         "binds": binds,
     }
 
 
 def recreate_container(name_or_id: str, new_env: dict, new_restart: str = None) -> dict:
-    """Stop, remove, and recreate container with updated env/restart config."""
+    """Safely recreate a container with updated env/restart while preserving network, mounts, cmd, and labels."""
     c = get_container(name_or_id)
+    if _is_core_container(c):
+        raise ValueError("Cannot recreate Pulse core container")
+
     attrs = c.attrs
+    cfg = attrs.get("Config", {}) or {}
+    host_cfg = attrs.get("HostConfig", {}) or {}
 
-    image = attrs.get("Config", {}).get("Image", "")
+    image = cfg.get("Image", "")
     name = c.name
+    was_running = c.status == "running"
 
-    port_bindings = attrs.get("HostConfig", {}).get("PortBindings") or {}
+    port_bindings = host_cfg.get("PortBindings") or {}
     ports = {}
     for container_port, bindings in port_bindings.items():
         if bindings:
-            try:
-                ports[container_port] = int(bindings[0]["HostPort"])
-            except (ValueError, KeyError):
-                pass
+            b = bindings[0]
+            host_ip = b.get("HostIp", "")
+            host_port = b.get("HostPort", "")
+            if host_port:
+                try:
+                    hp = int(host_port)
+                    ports[container_port] = (host_ip, hp) if host_ip and host_ip != "0.0.0.0" else hp
+                except ValueError:
+                    pass
 
-    binds = attrs.get("HostConfig", {}).get("Binds") or []
+    binds = host_cfg.get("Binds") or []
     volumes = {}
     for bind in binds:
         parts = bind.split(":")
         if len(parts) >= 2:
             volumes[parts[0]] = {"bind": parts[1], "mode": parts[2] if len(parts) > 2 else "rw"}
 
-    restart = new_restart or attrs.get("HostConfig", {}).get("RestartPolicy", {}).get("Name", "unless-stopped")
-    labels = c.labels or {}
+    orig_restart = host_cfg.get("RestartPolicy") or {}
+    restart_name = new_restart if new_restart is not None else (orig_restart.get("Name") or "unless-stopped")
+    restart_policy = {"Name": restart_name}
+    if restart_name == "on-failure":
+        restart_policy["MaximumRetryCount"] = orig_restart.get("MaximumRetryCount", 5)
 
-    c.stop(timeout=10)
-    c.remove(force=True)
+    labels = dict(c.labels or {})
 
-    client = get_client()
     run_kwargs = {
         "image": image,
         "name": name,
         "detach": True,
-        "restart_policy": {"Name": restart},
+        "restart_policy": restart_policy,
         "environment": new_env,
         "labels": labels,
     }
@@ -162,10 +243,78 @@ def recreate_container(name_or_id: str, new_env: dict, new_restart: str = None) 
         run_kwargs["ports"] = ports
     if volumes:
         run_kwargs["volumes"] = volumes
+    if cfg.get("Hostname"):
+        run_kwargs["hostname"] = cfg["Hostname"]
+    if cfg.get("Cmd"):
+        run_kwargs["command"] = cfg["Cmd"]
+    if cfg.get("Entrypoint"):
+        run_kwargs["entrypoint"] = cfg["Entrypoint"]
+    if cfg.get("WorkingDir"):
+        run_kwargs["working_dir"] = cfg["WorkingDir"]
+    if cfg.get("User"):
+        run_kwargs["user"] = cfg["User"]
+    if cfg.get("Healthcheck"):
+        run_kwargs["healthcheck"] = cfg["Healthcheck"]
+    if host_cfg.get("Privileged"):
+        run_kwargs["privileged"] = True
+    if host_cfg.get("CapAdd"):
+        run_kwargs["cap_add"] = host_cfg["CapAdd"]
+    if host_cfg.get("Devices"):
+        run_kwargs["devices"] = [
+            f"{d['PathOnHost']}:{d['PathInContainer']}:{d.get('CgroupPermissions', 'rwm')}"
+            for d in host_cfg["Devices"]
+            if d.get("PathOnHost") and d.get("PathInContainer")
+        ]
 
-    container = client.containers.run(**run_kwargs)
+    net_mode = host_cfg.get("NetworkMode")
+    if net_mode and net_mode not in ("default", "bridge"):
+        run_kwargs["network_mode"] = net_mode
+
+    backup_name = f"{name}__pulse_old"
+    if was_running:
+        c.stop(timeout=10)
+    c.rename(backup_name)
+
+    client = get_client()
+    try:
+        container = client.containers.run(**run_kwargs)
+    except Exception:
+        # Rollback original container if creation fails
+        try:
+            c.rename(name)
+            if was_running:
+                c.start()
+        except Exception as rb_err:
+            print(f"[DockerService] Rollback failed for {name}: {rb_err}")
+        raise
+
+    try:
+        c.remove(force=True)
+    except Exception:
+        pass
+
     container.reload()
-    return serialize_container(container)
+    serialized = serialize_container(container)
+
+    # Keep Pulse installed app state in sync if managed
+    app_id = labels.get("pulse.app")
+    if app_id:
+        try:
+            from . import app_service
+            state = app_service.get_installed_app(app_id)
+            if state:
+                state["container_id"] = serialized["full_id"]
+                state["container_name"] = serialized["name"]
+                state["status"] = serialized["status"]
+                state["env_overrides"] = new_env
+                if "config" in state and isinstance(state["config"], dict):
+                    state["config"]["environment"] = new_env
+                    state["config"]["restart"] = restart_name
+                app_service.save_app_state(app_id, state)
+        except Exception as sync_err:
+            print(f"[DockerService] App state sync warning: {sync_err}")
+
+    return serialized
 
 
 def pull_image(image: str) -> dict:
@@ -177,14 +326,19 @@ def pull_image(image: str) -> dict:
 def run_container(config: dict) -> dict:
     client = get_client()
 
+    restart_name = config.get("restart") or "unless-stopped"
+    restart_policy = {"Name": restart_name}
+    if restart_name == "on-failure":
+        restart_policy["MaximumRetryCount"] = 5
+
     run_kwargs = {
         "image": config["image"],
         "name": config.get("name"),
         "detach": True,
-        "restart_policy": {"Name": config.get("restart", "unless-stopped")},
+        "restart_policy": restart_policy,
     }
 
-    if config.get("ports"):
+    if config.get("ports") and config.get("network") != "host":
         run_kwargs["ports"] = config["ports"]
 
     if config.get("volumes"):
@@ -194,12 +348,15 @@ def run_container(config: dict) -> dict:
         run_kwargs["environment"] = config["environment"]
 
     if config.get("network"):
-        run_kwargs["network"] = config["network"]
+        if config["network"] in ("host", "none"):
+            run_kwargs["network_mode"] = config["network"]
+        elif config["network"] != "bridge":
+            run_kwargs["network"] = config["network"]
 
     if config.get("labels"):
         run_kwargs["labels"] = config["labels"]
 
-    if config.get("hostname"):
+    if config.get("hostname") and config.get("network") != "host":
         run_kwargs["hostname"] = config["hostname"]
 
     if config.get("healthcheck"):

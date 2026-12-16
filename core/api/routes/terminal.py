@@ -1,16 +1,26 @@
 """
 WebSocket terminal — spawns a PTY bash shell or docker exec into a container.
-Uses subprocess + pty.openpty() (no os.fork) for asyncio compatibility.
-Linux only (ARM64 / Raspberry Pi).
+Uses subprocess + pty.openpty() with proper controlling TTY & asyncio FD reader.
+Linux only (ARM64 / x86_64).
 """
 import asyncio
-import fcntl
+import json
 import os
-import pty
+import shutil
+import signal
 import struct
 import subprocess
-import termios
-import json
+
+try:
+    import fcntl
+    import pty
+    import termios
+    _HAS_PTY = True
+except ImportError:
+    fcntl = None
+    pty = None
+    termios = None
+    _HAS_PTY = False
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
@@ -19,8 +29,22 @@ router = APIRouter()
 SHELL = os.getenv("SHELL", "/bin/bash")
 
 
+def _make_preexec(slave_fd: int):
+    def _setup():
+        os.setsid()
+        try:
+            fcntl.ioctl(slave_fd, termios.TIOCSCTTY, 0)
+        except OSError:
+            pass
+    return _setup
+
+
 async def _run_pty_session(websocket: WebSocket, cmd: list):
     """Shared PTY session handler for both system shell and docker exec."""
+    if not _HAS_PTY:
+        await websocket.send_text("\r\n\x1b[31m[Terminal] PTY disponível apenas em servidores Linux.\x1b[0m\r\n")
+        await websocket.close()
+        return
     try:
         master_fd, slave_fd = pty.openpty()
     except Exception as e:
@@ -35,6 +59,7 @@ async def _run_pty_session(websocket: WebSocket, cmd: list):
             stdout=slave_fd,
             stderr=slave_fd,
             close_fds=True,
+            preexec_fn=_make_preexec(slave_fd),
             env={**os.environ, "TERM": "xterm-256color"},
         )
     except Exception as e:
@@ -49,26 +74,53 @@ async def _run_pty_session(websocket: WebSocket, cmd: list):
     flags = fcntl.fcntl(master_fd, fcntl.F_GETFL)
     fcntl.fcntl(master_fd, fcntl.F_SETFL, flags | os.O_NONBLOCK)
 
-    async def read_pty():
-        while True:
-            await asyncio.sleep(0.01)
-            if proc.poll() is not None:
-                break
-            try:
-                data = os.read(master_fd, 8192)
-                if data:
-                    await websocket.send_bytes(data)
-            except BlockingIOError:
-                pass
-            except OSError:
-                break
-        await websocket.send_text("\r\n\x1b[33m[Terminal] Sessão encerrada.\x1b[0m\r\n")
+    loop = asyncio.get_running_loop()
+    out_queue: asyncio.Queue = asyncio.Queue()
+    reader_registered = True
 
-    reader = asyncio.create_task(read_pty())
+    def _on_pty_readable():
+        nonlocal reader_registered
+        try:
+            data = os.read(master_fd, 16384)
+            if data:
+                out_queue.put_nowait(data)
+            else:
+                if reader_registered:
+                    loop.remove_reader(master_fd)
+                    reader_registered = False
+                out_queue.put_nowait(None)
+        except BlockingIOError:
+            pass
+        except OSError:
+            if reader_registered:
+                try:
+                    loop.remove_reader(master_fd)
+                except Exception:
+                    pass
+                reader_registered = False
+            out_queue.put_nowait(None)
+
+    loop.add_reader(master_fd, _on_pty_readable)
+
+    async def forward_pty_to_ws():
+        try:
+            while True:
+                chunk = await out_queue.get()
+                if chunk is None:
+                    break
+                await websocket.send_bytes(chunk)
+            await websocket.send_text("\r\n\x1b[33m[Terminal] Sessão encerrada.\x1b[0m\r\n")
+            await websocket.close()
+        except Exception:
+            pass
+
+    sender_task = asyncio.create_task(forward_pty_to_ws())
 
     def set_winsize(cols: int, rows: int):
+        if cols <= 0 or rows <= 0:
+            return
         try:
-            winsize = struct.pack("HHHH", rows, cols, 0, 0)
+            winsize = struct.pack("HHHH", int(rows), int(cols), 0, 0)
             fcntl.ioctl(master_fd, termios.TIOCSWINSZ, winsize)
         except Exception:
             pass
@@ -83,23 +135,39 @@ async def _run_pty_session(websocket: WebSocket, cmd: list):
                     os.write(master_fd, msg["bytes"])
                 except OSError:
                     break
-            elif msg.get("text"):
+            elif msg.get("text") is not None:
                 text = msg["text"]
-                try:
-                    info = json.loads(text)
-                    if info.get("type") == "resize":
-                        set_winsize(info.get("cols", 80), info.get("rows", 24))
-                except json.JSONDecodeError:
+                handled_control = False
+                if text.startswith("{"):
                     try:
-                        os.write(master_fd, text.encode())
+                        info = json.loads(text)
+                        if isinstance(info, dict) and info.get("type") == "resize":
+                            set_winsize(info.get("cols", 80), info.get("rows", 24))
+                            handled_control = True
+                    except ValueError:
+                        pass
+                if not handled_control:
+                    try:
+                        os.write(master_fd, text.encode("utf-8"))
                     except OSError:
                         break
     except (WebSocketDisconnect, Exception):
         pass
     finally:
-        reader.cancel()
+        if reader_registered:
+            try:
+                loop.remove_reader(master_fd)
+            except Exception:
+                pass
+        sender_task.cancel()
         try:
-            proc.kill()
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        try:
             proc.wait(timeout=2)
         except Exception:
             pass
@@ -119,8 +187,9 @@ async def terminal_ws(websocket: WebSocket):
 async def container_terminal_ws(websocket: WebSocket, container_id: str):
     """Open an interactive shell inside a running container via docker exec."""
     await websocket.accept()
-    # Try bash first, fall back to sh
-    docker_bin = "/usr/bin/docker"
-    cmd = [docker_bin, "exec", "-it", container_id, "sh", "-c",
-           "bash 2>/dev/null || sh"]
+    docker_bin = shutil.which("docker") or "/usr/bin/docker"
+    cmd = [
+        docker_bin, "exec", "-it", container_id, "sh", "-c",
+        "if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi",
+    ]
     await _run_pty_session(websocket, cmd)

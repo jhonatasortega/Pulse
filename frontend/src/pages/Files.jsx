@@ -139,20 +139,13 @@ export default function Files() {
   }
 
   async function handleUpload(e) {
-    const file = e.target.files[0]
+    const file = e.target.files?.[0]
     if (!file) return
-    const formData = new FormData()
-    formData.append('file', file)
     try {
-      const res = await fetch(`/api/files/upload?path=${encodeURIComponent(path)}`, {
-        method: 'POST',
-        headers: { 'X-Pulse-Key': localStorage.getItem('pulse_key') || sessionStorage.getItem('pulse_key') || '' },
-        body: formData,
-      })
-      if (!res.ok) throw new Error(await res.text())
+      await api.files.upload(path, file)
       browse(path)
-    } catch (e) {
-      alert(e.message)
+    } catch (err) {
+      alert(err.message)
     }
     e.target.value = ''
   }

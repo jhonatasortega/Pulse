@@ -11,7 +11,6 @@ docker:
     - "8181:80"
   volumes:
     - ./html:/usr/share/nginx/html
-    - ./conf:/etc/nginx/conf.d
   env: []
   restart: unless-stopped
 

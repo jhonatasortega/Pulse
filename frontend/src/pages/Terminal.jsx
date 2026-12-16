@@ -7,11 +7,11 @@ import '@xterm/xterm/css/xterm.css'
 
 export default function Terminal() {
   const containerRef = useRef(null)
-  const termRef      = useRef(null)
-  const wsRef        = useRef(null)
-  const fitRef       = useRef(null)
 
   useEffect(() => {
+    if (!containerRef.current) return
+    let disposed = false
+
     const term = new XTerm({
       cursorBlink: true,
       fontSize: 13,
@@ -44,24 +44,28 @@ export default function Terminal() {
     const fitAddon = new FitAddon()
     term.loadAddon(fitAddon)
     term.loadAddon(new WebLinksAddon())
-    fitRef.current = fitAddon
 
     term.open(containerRef.current)
-    fitAddon.fit()
-    termRef.current = term
+    try { fitAddon.fit() } catch {}
 
-    // Connect WebSocket
     const ws = terminalSocket()
-    wsRef.current = ws
     ws.binaryType = 'arraybuffer'
 
+    function sendResize(cols, rows) {
+      if (ws.readyState === WebSocket.OPEN && cols > 0 && rows > 0) {
+        ws.send(JSON.stringify({ type: 'resize', cols, rows }))
+      }
+    }
+
     ws.onopen = () => {
-      // Send initial size
+      if (disposed) return
+      try { fitAddon.fit() } catch {}
       sendResize(term.cols, term.rows)
       term.focus()
     }
 
     ws.onmessage = (e) => {
+      if (disposed) return
       const data = e.data instanceof ArrayBuffer
         ? new Uint8Array(e.data)
         : e.data
@@ -69,36 +73,45 @@ export default function Terminal() {
     }
 
     ws.onerror = () => {
-      term.writeln('\r\n\x1b[31m[Terminal] Erro de conexão — terminal disponível apenas no servidor Linux.\x1b[0m')
+      if (!disposed) {
+        term.writeln('\r\n\x1b[31m[Terminal] Erro de conexão ao terminal.\x1b[0m')
+      }
     }
 
     ws.onclose = () => {
-      term.writeln('\r\n\x1b[33m[Terminal] Sessão encerrada.\x1b[0m')
+      if (!disposed) {
+        term.writeln('\r\n\x1b[33m[Terminal] Sessão encerrada.\x1b[0m')
+      }
     }
 
-    // Forward keystrokes to WebSocket
     term.onData(data => {
       if (ws.readyState === WebSocket.OPEN) {
         ws.send(new TextEncoder().encode(data))
       }
     })
 
-    // Handle resize
-    function sendResize(cols, rows) {
+    term.onBinary(data => {
       if (ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: 'resize', cols, rows }))
+        ws.send(new Uint8Array([...data].map(c => c.charCodeAt(0))))
       }
-    }
+    })
 
     const ro = new ResizeObserver(() => {
-      fitAddon.fit()
-      sendResize(term.cols, term.rows)
+      if (disposed) return
+      try {
+        fitAddon.fit()
+        sendResize(term.cols, term.rows)
+      } catch {}
     })
-    if (containerRef.current) ro.observe(containerRef.current)
+    ro.observe(containerRef.current)
 
     return () => {
+      disposed = true
       ro.disconnect()
-      ws.close()
+      ws.onclose = null
+      ws.onerror = null
+      ws.onmessage = null
+      try { ws.close() } catch {}
       term.dispose()
     }
   }, [])

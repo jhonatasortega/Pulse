@@ -6,7 +6,7 @@ def _group_containers(containers: list) -> list:
     ungrouped = []
 
     for c in containers:
-        project = c.get("labels", {}).get("com.docker.compose.project")
+        project = (c.get("labels") or {}).get("com.docker.compose.project")
         if project:
             if project not in groups:
                 groups[project] = {
@@ -20,8 +20,11 @@ def _group_containers(containers: list) -> list:
             ungrouped.append(c)
 
     for c in ungrouped:
-        groups[c["name"]] = {
-            "id": c["name"],
+        gid = c["name"]
+        if gid in groups:
+            gid = f"standalone_{c['name']}"
+        groups[gid] = {
+            "id": gid,
             "name": c["name"],
             "source": "standalone",
             "containers": [c],
@@ -40,16 +43,34 @@ def _group_containers(containers: list) -> list:
         ports: dict = {}
         icon_url = ""
         display_name = ""
+        webui_port = ""
+        webui_path = ""
+        webui_scheme = "http"
+        is_core = False
+
         for c in g["containers"]:
             ports.update(c.get("ports", {}))
-            labels = c.get("labels", {})
+            labels = c.get("labels") or {}
+            if labels.get("pulse.core") == "true" or c.get("name") == "pulse_backend":
+                is_core = True
             if not icon_url:
                 icon_url = labels.get("pulse.icon", "")
             if not display_name:
                 display_name = labels.get("pulse.display_name", "")
+            if not webui_port:
+                webui_port = labels.get("pulse.webui_port", "")
+            if not webui_path:
+                webui_path = labels.get("pulse.webui_path", "")
+            if labels.get("pulse.webui_scheme") in ("http", "https"):
+                webui_scheme = labels["pulse.webui_scheme"]
+
         g["ports"] = ports
         g["icon_url"] = icon_url
-        # Fallback: strip pulse_ prefix and prettify the container/group name
+        g["webui_port"] = webui_port
+        g["webui_path"] = webui_path or "/"
+        g["webui_scheme"] = webui_scheme
+        g["is_core"] = is_core
+
         if not display_name:
             raw = g["name"].removeprefix("pulse_").replace("-", " ").replace("_", " ").title()
             display_name = raw
@@ -65,41 +86,39 @@ def list_groups() -> list:
     containers = docker_service.list_containers(all=True)
     groups = _group_containers(containers)
 
-    # Add apps that are in "installing" or "error" state but don't have a container yet
     from . import app_service
     installed_apps = app_service.get_installed_apps()
 
-    # Track container IDs and names already grouped
     grouped_container_ids = set()
-    grouped_names = {g["name"] for g in groups}
+    grouped_names = set()
     for g in groups:
+        grouped_names.add(g["name"])
         for c in g["containers"]:
             grouped_container_ids.add(c["id"])
             grouped_container_ids.add(c["full_id"])
+            grouped_names.add(c["name"])
 
     for app in installed_apps:
         app_id = app["id"]
         status = app.get("status")
-
-        # Only add if it's in a transitional state or hasn't been grouped yet
-        # We check both name and container_id to avoid duplicates
         if status in ("installing", "error"):
-            # If there's already a container for it, it might still have 'installing' status
-            # but we should check if we already have it.
-            if app.get("name") in grouped_names or app.get("container_id") in grouped_container_ids:
+            cname = app.get("container_name") or app.get("name")
+            cid = app.get("container_id")
+            if (cname and cname in grouped_names) or (cid and cid in grouped_container_ids):
                 continue
 
             groups.append({
                 "id": f"app_{app_id}",
-                "name": app.get("container_name") or app["name"],
+                "app_id": app_id,
+                "name": cname or app["name"],
                 "display_name": app["name"],
                 "status": status,
                 "icon_url": app.get("icon_url", ""),
                 "source": "app",
-                "containers": [], # No containers yet
+                "containers": [],
                 "ports": {},
                 "is_pending": True,
-                "error": app.get("error")
+                "error": app.get("error"),
             })
 
     return groups
@@ -115,6 +134,10 @@ def group_action(project: str, action: str) -> dict:
     group = groups[project]
     results = []
     for c in group["containers"]:
+        if (c.get("labels") or {}).get("pulse.core") == "true" or c.get("name") == "pulse_backend":
+            if action in ("stop", "restart"):
+                results.append({"container": c["name"], "skipped": "core container"})
+                continue
         try:
             if action == "start":
                 r = docker_service.start_container(c["id"])

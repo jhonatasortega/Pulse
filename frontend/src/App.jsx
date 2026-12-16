@@ -9,6 +9,7 @@ import System from './pages/System'
 import Storage from './pages/Storage'
 import Terminal from './pages/Terminal'
 import Users from './pages/Users'
+import { auth } from './auth'
 
 // ─── Nav definition ──────────────────────────────────────────────────────────
 const NAV = [
@@ -17,7 +18,7 @@ const NAV = [
   { path: '/storage',    label: 'Storage',    icon: Database },
   { path: '/metrics',    label: 'Métricas',   icon: Activity },
   { path: '/system',     label: 'Sistema',    icon: HardDrive },
-  { path: '/terminal',   label: 'Terminal',   icon: TerminalSquare },
+  { path: '/terminal',   label: 'Terminal',   icon: TerminalSquare, adminOnly: true },
   { path: '/users',      label: 'Usuários',   icon: UsersIcon },
 ]
 
@@ -32,6 +33,10 @@ function pageFor(pathname) {
   return null
 }
 
+function pathForId(id) {
+  return NAV.find(n => pageFor(n.path) === id)?.path ?? '/'
+}
+
 function PageContent({ id }) {
   if (id === 'containers') return <Containers />
   if (id === 'store')      return <AppStore />
@@ -44,53 +49,71 @@ function PageContent({ id }) {
 }
 
 // ─── Draggable Window ─────────────────────────────────────────────────────────
-const DEFAULT_W = 900
+const DEFAULT_W = 920
 const DEFAULT_H = 620
+const DOCK_CLEARANCE = 96
 
-function Window({ id, label, onClose }) {
-  const winRef   = useRef(null)
-  const [maximized, setMaximized]   = useState(false)
-  const [prevGeom, setPrevGeom]     = useState(null)
-  const [mounted,  setMounted]      = useState(false)
+function Window({ id, label, zIndex, minimized, isFocused, onFocus, onMinimize, onClose }) {
+  const winRef    = useRef(null)
+  const dragClean = useRef(null)
+  const [maximized, setMaximized] = useState(false)
+  const [prevGeom, setPrevGeom]   = useState(null)
+  const [mounted, setMounted]     = useState(false)
 
-  // Entrance animation
   useEffect(() => {
-    requestAnimationFrame(() => setMounted(true))
+    const raf = requestAnimationFrame(() => setMounted(true))
+    return () => {
+      cancelAnimationFrame(raf)
+      if (dragClean.current) dragClean.current()
+    }
   }, [])
 
-  // Initial centered position
+  // Initial responsive centered position
   useEffect(() => {
     const el = winRef.current
     if (!el || maximized) return
     const vw = window.innerWidth
     const vh = window.innerHeight
-    el.style.width  = DEFAULT_W + 'px'
-    el.style.height = DEFAULT_H + 'px'
-    el.style.left   = Math.max(0, (vw - DEFAULT_W) / 2) + 'px'
-    el.style.top    = Math.max(0, (vh - DEFAULT_H) / 3) + 'px'
+    const w = Math.max(320, Math.min(DEFAULT_W, vw - 24))
+    const h = Math.max(240, Math.min(DEFAULT_H, vh - DOCK_CLEARANCE - 24))
+    el.style.width  = `${w}px`
+    el.style.height = `${h}px`
+    el.style.left   = `${Math.max(12, (vw - w) / 2)}px`
+    el.style.top    = `${Math.max(12, (vh - DOCK_CLEARANCE - h) / 2)}px`
   }, []) // eslint-disable-line
 
   function startDrag(e) {
+    onFocus()
     if (maximized) return
     if (e.button !== 0) return
     const el = winRef.current
+    if (!el) return
     const startX = e.clientX - el.offsetLeft
     const startY = e.clientY - el.offsetTop
 
     function onMove(ev) {
-      el.style.left = Math.max(0, ev.clientX - startX) + 'px'
-      el.style.top  = Math.max(0, ev.clientY - startY) + 'px'
+      const vw = window.innerWidth
+      const vh = window.innerHeight
+      const maxLeft = Math.max(0, vw - 120)
+      const maxTop  = Math.max(0, vh - DOCK_CLEARANCE - 44)
+      const nextLeft = Math.min(maxLeft, Math.max(-el.offsetWidth + 120, ev.clientX - startX))
+      const nextTop  = Math.min(maxTop, Math.max(0, ev.clientY - startY))
+      el.style.left = `${nextLeft}px`
+      el.style.top  = `${nextTop}px`
     }
     function onUp() {
       window.removeEventListener('mousemove', onMove)
       window.removeEventListener('mouseup',   onUp)
+      dragClean.current = null
     }
     window.addEventListener('mousemove', onMove)
     window.addEventListener('mouseup',   onUp)
+    dragClean.current = onUp
   }
 
   function toggleMaximize() {
     const el = winRef.current
+    if (!el) return
     if (!maximized) {
       setPrevGeom({ left: el.style.left, top: el.style.top, width: el.style.width, height: el.style.height })
       setMaximized(true)
@@ -108,15 +131,18 @@ function Window({ id, label, onClose }) {
   return (
     <div
       ref={winRef}
+      onMouseDown={onFocus}
       className={[
-        'fixed z-40 flex flex-col overflow-hidden',
-        'bg-[#0f1117]/90 backdrop-blur-2xl',
-        'border border-white/10 rounded-2xl shadow-2xl',
-        'transition-[opacity,transform] duration-200',
-        mounted ? 'opacity-100 scale-100' : 'opacity-0 scale-95',
-        maximized ? '!left-0 !top-0 !w-screen !h-screen !rounded-none' : '',
+        'fixed flex flex-col overflow-hidden',
+        'bg-[#0f1117]/95 backdrop-blur-2xl',
+        isFocused ? 'border border-white/20 shadow-2xl' : 'border border-white/10 shadow-xl',
+        'rounded-2xl transition-opacity duration-150',
+        // Avoid keeping CSS transform active once mounted so fixed modals inside windows align to viewport
+        mounted ? 'opacity-100' : 'opacity-0 scale-95',
+        maximized ? '!left-0 !top-0 !w-screen !h-[calc(100vh-88px)] !rounded-none' : '',
+        minimized ? 'pointer-events-none opacity-0 invisible' : '',
       ].join(' ')}
-      style={{ minWidth: 320, minHeight: 240 }}
+      style={{ minWidth: 320, minHeight: 240, zIndex }}
     >
       {/* Title bar */}
       <div
@@ -134,9 +160,9 @@ function Window({ id, label, onClose }) {
         />
         <button
           onMouseDown={(e) => e.stopPropagation()}
-          onClick={toggleMaximize}
+          onClick={onMinimize}
           className="w-3 h-3 rounded-full bg-[#febc2e] hover:brightness-110 transition-all flex-shrink-0"
-          title={maximized ? 'Restaurar' : 'Maximizar'}
+          title="Minimizar"
         />
         <button
           onMouseDown={(e) => e.stopPropagation()}
@@ -150,7 +176,7 @@ function Window({ id, label, onClose }) {
       </div>
 
       {/* Content */}
-      <div className="flex-1 overflow-hidden min-h-0">
+      <div className="flex-1 overflow-hidden min-h-0 relative">
         <PageContent id={id} />
       </div>
     </div>
@@ -158,40 +184,48 @@ function Window({ id, label, onClose }) {
 }
 
 // ─── Dock ─────────────────────────────────────────────────────────────────────
-function Dock({ active, onNavigate }) {
+function Dock({ active, openWindows, minimizedWindows, onNavigate }) {
+  const isAdmin = auth.isAdmin()
+  const items = NAV.filter(n => !n.adminOnly || isAdmin)
+
   return (
-    <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 flex items-end gap-1.5 px-4 py-3 bg-black/30 backdrop-blur-xl rounded-2xl border border-white/15 shadow-2xl">
-      {/* Home button */}
+    <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 flex items-end gap-1.5 px-4 py-2.5 bg-black/40 backdrop-blur-xl rounded-2xl border border-white/15 shadow-2xl max-w-[calc(100vw-16px)] overflow-x-auto">
       <DockItem
         label="Início"
         isActive={active === null}
+        isOpen={false}
         onClick={() => onNavigate('/')}
       >
         <img src="/logo.svg" alt="Pulse" className="w-7 h-7" />
       </DockItem>
 
-      <div className="w-px h-8 bg-white/10 mx-1" />
+      <div className="w-px h-8 bg-white/10 mx-1 flex-shrink-0" />
 
-      {NAV.map(({ path, label, icon: Icon }) => (
-        <DockItem
-          key={path}
-          label={label}
-          isActive={active === pageFor(path)}
-          onClick={() => onNavigate(path)}
-        >
-          <Icon size={20} />
-        </DockItem>
-      ))}
+      {items.map(({ path, label, icon: Icon }) => {
+        const id = pageFor(path)
+        const isOpen = openWindows.includes(id)
+        const isMin = minimizedWindows.includes(id)
+        return (
+          <DockItem
+            key={path}
+            label={label}
+            isActive={active === id && !isMin}
+            isOpen={isOpen}
+            onClick={() => onNavigate(path)}
+          >
+            <Icon size={20} />
+          </DockItem>
+        )
+      })}
     </div>
   )
 }
 
-function DockItem({ label, isActive, onClick, children }) {
+function DockItem({ label, isActive, isOpen, onClick, children }) {
   const [hovered, setHovered] = useState(false)
 
   return (
-    <div className="relative flex flex-col items-center">
-      {/* Tooltip */}
+    <div className="relative flex flex-col items-center flex-shrink-0">
       {hovered && (
         <div className="absolute bottom-full mb-2 px-2 py-1 rounded-md bg-black/80 backdrop-blur text-white text-xs whitespace-nowrap pointer-events-none">
           {label}
@@ -203,27 +237,26 @@ function DockItem({ label, isActive, onClick, children }) {
         onMouseEnter={() => setHovered(true)}
         onMouseLeave={() => setHovered(false)}
         className={[
-          'w-12 h-12 flex items-center justify-center rounded-xl transition-all duration-150',
+          'w-11 h-11 flex items-center justify-center rounded-xl transition-all duration-150',
           isActive
-            ? 'bg-white/20 text-white scale-110'
-            : 'text-white/60 hover:bg-white/10 hover:text-white hover:scale-110',
+            ? 'bg-white/20 text-white scale-105'
+            : 'text-white/60 hover:bg-white/10 hover:text-white hover:scale-105',
         ].join(' ')}
       >
         {children}
       </button>
 
-      {/* Active indicator dot */}
       <span
         className={[
           'mt-1 w-1 h-1 rounded-full transition-all duration-150',
-          isActive ? 'bg-white/80' : 'bg-transparent',
+          isActive ? 'bg-indigo-400' : isOpen ? 'bg-white/50' : 'bg-transparent',
         ].join(' ')}
       />
     </div>
   )
 }
 
-// ─── Wallpaper helpers (applied at root level to cover full viewport) ──────────
+// ─── Wallpaper helpers ────────────────────────────────────────────────────────
 function getWallpaperStyle() {
   const url    = localStorage.getItem('pulse_wallpaper_url') || ''
   const preset = localStorage.getItem('pulse_wallpaper_preset') || ''
@@ -244,33 +277,89 @@ export default function App() {
     return () => window.removeEventListener('wallpaper-change', onWallpaperChange)
   }, [])
 
-  const active    = pageFor(location.pathname)
+  const active = pageFor(location.pathname)
 
-  // Track which windows have been opened this session (so they don't re-mount on re-open)
   const [openWindows, setOpenWindows] = useState(() => {
     const id = pageFor(location.pathname)
     return id ? [id] : []
   })
+  const [windowStack, setWindowStack] = useState(() => {
+    const id = pageFor(location.pathname)
+    return id ? [id] : []
+  })
+  const [minimizedWindows, setMinimizedWindows] = useState([])
 
-  // When URL changes, add window to open list
+  const bringToFront = useCallback((id) => {
+    setWindowStack(prev => [...prev.filter(w => w !== id), id])
+  }, [])
+
+  // Sync URL navigation with window open/restore/focus or Home minimize-all
   useEffect(() => {
     const id = pageFor(location.pathname)
-    if (id && !openWindows.includes(id)) {
-      setOpenWindows(prev => [...prev, id])
+    if (id) {
+      if (id === 'terminal' && !auth.isAdmin()) {
+        navigate('/')
+        return
+      }
+      setOpenWindows(prev => (prev.includes(id) ? prev : [...prev, id]))
+      setMinimizedWindows(prev => prev.filter(w => w !== id))
+      bringToFront(id)
+    } else {
+      // Navigating to '/' minimizes all open windows so Dashboard is visible
+      setMinimizedWindows(openWindows)
     }
   }, [location.pathname]) // eslint-disable-line
 
+  function focusWindow(id) {
+    bringToFront(id)
+    if (active !== id) {
+      navigate(pathForId(id))
+    }
+  }
+
+  function minimizeWindow(id) {
+    const nextMin = minimizedWindows.includes(id) ? minimizedWindows : [...minimizedWindows, id]
+    setMinimizedWindows(nextMin)
+    const remainingVisible = windowStack.filter(w => openWindows.includes(w) && !nextMin.includes(w) && w !== id)
+    if (remainingVisible.length > 0) {
+      navigate(pathForId(remainingVisible[remainingVisible.length - 1]))
+    } else {
+      navigate('/')
+    }
+  }
+
   function closeWindow(id) {
-    setOpenWindows(prev => prev.filter(w => w !== id))
-    if (active === id) navigate('/')
+    const nextOpen = openWindows.filter(w => w !== id)
+    const nextStack = windowStack.filter(w => w !== id)
+    const nextMin = minimizedWindows.filter(w => w !== id)
+    setOpenWindows(nextOpen)
+    setWindowStack(nextStack)
+    setMinimizedWindows(nextMin)
+
+    if (active === id) {
+      const remainingVisible = nextStack.filter(w => nextOpen.includes(w) && !nextMin.includes(w))
+      if (remainingVisible.length > 0) {
+        navigate(pathForId(remainingVisible[remainingVisible.length - 1]))
+      } else {
+        navigate('/')
+      }
+    }
   }
 
   function handleNavigate(path) {
     const id = pageFor(path)
-    if (id && active === id) {
-      // clicking same icon closes window
-      closeWindow(id)
+    if (!id) {
+      // Home button: minimize all floating windows to reveal Dashboard
+      setMinimizedWindows(openWindows)
+      navigate('/')
+      return
+    }
+    const topVisible = [...windowStack].reverse().find(w => openWindows.includes(w) && !minimizedWindows.includes(w))
+    if (openWindows.includes(id) && !minimizedWindows.includes(id) && topVisible === id && active === id) {
+      minimizeWindow(id)
     } else {
+      setMinimizedWindows(prev => prev.filter(w => w !== id))
+      bringToFront(id)
       navigate(path)
     }
   }
@@ -279,25 +368,40 @@ export default function App() {
     return NAV.find(n => pageFor(n.path) === id)?.label ?? id
   }, [])
 
+  const topVisible = [...windowStack].reverse().find(w => openWindows.includes(w) && !minimizedWindows.includes(w))
+
   return (
     <div className="relative w-screen h-screen overflow-hidden bg-[#0f1117]" style={wallpaper}>
       {/* Dashboard always fills background */}
-      <div className="absolute inset-0 pb-24 overflow-y-auto">
-        <Dashboard />
+      <div className="absolute inset-0 overflow-y-auto pb-24">
+        <Dashboard isVisible={active === null} />
       </div>
 
       {/* Floating windows */}
-      {openWindows.map(id => (
-        <Window
-          key={id}
-          id={id}
-          label={labelFor(id)}
-          onClose={() => closeWindow(id)}
-        />
-      ))}
+      {openWindows.map(id => {
+        const stackIdx = Math.max(0, windowStack.indexOf(id))
+        return (
+          <Window
+            key={id}
+            id={id}
+            label={labelFor(id)}
+            zIndex={30 + stackIdx}
+            minimized={minimizedWindows.includes(id)}
+            isFocused={topVisible === id}
+            onFocus={() => focusWindow(id)}
+            onMinimize={() => minimizeWindow(id)}
+            onClose={() => closeWindow(id)}
+          />
+        )
+      })}
 
       {/* Bottom dock */}
-      <Dock active={active} onNavigate={handleNavigate} />
+      <Dock
+        active={active}
+        openWindows={openWindows}
+        minimizedWindows={minimizedWindows}
+        onNavigate={handleNavigate}
+      />
     </div>
   )
 }

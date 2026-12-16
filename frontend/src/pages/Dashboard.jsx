@@ -3,7 +3,10 @@ import { useNavigate } from 'react-router-dom'
 import { api, metricsSocket } from '../api'
 import { memCache, bust } from '../cache'
 import { auth } from '../auth'
-import { Play, Square, RotateCw, ExternalLink, X, Image, Upload, HardDrive, Layers, LayoutList, Eye, EyeOff, SlidersHorizontal, Check, Loader2, AlertCircle } from 'lucide-react'
+import {
+  Play, Square, RotateCw, ExternalLink, X, Image, Upload, HardDrive,
+  Layers, LayoutList, Eye, SlidersHorizontal, Check, Loader2, AlertCircle, Trash2,
+} from 'lucide-react'
 
 function greeting() {
   const h = new Date().getHours()
@@ -28,15 +31,43 @@ const iconMap = {
   emulatorjs: '🕹️', redis: '🗃️', postgres: '🗄️', mysql: '🗄️',
   'home-assistant': '🏠', homeassistant: '🏠', grafana: '📊',
   tailscale: '🔒', pihole: '🚫', vaultwarden: '🔑', bitwarden: '🔑',
-  gitea: '🐙', wireguard: '🛡️', caddy: '🌐',
+  gitea: '🐙', wireguard: '🛡️', caddy: '🌐', traefik: '⚖️',
   syncthing: '🔄', immich: '📷', audiobookshelf: '🎧',
 }
 
 function groupIcon(name) {
-  const key = Object.keys(iconMap).find(k => name.toLowerCase().includes(k))
+  const lower = (name || '').toLowerCase()
+  const key = Object.keys(iconMap).find(k => lower.includes(k))
   return iconMap[key] || '📦'
 }
 
+function buildWebUiUrl({ scheme = 'http', port, path = '/', ports = {} }) {
+  let targetPort = port
+  if (!targetPort) {
+    const portEntry = Object.entries(ports)[0]
+    targetPort = portEntry ? portEntry[1]?.[0] : null
+  }
+  if (!targetPort) return null
+  const cleanPath = path.startsWith('/') ? path : `/${path}`
+  return `${scheme}://${location.hostname}:${targetPort}${cleanPath}`
+}
+
+function TileArtwork({ iconUrl, fallbackName, sizeClass = 'w-10 h-10' }) {
+  const [failed, setFailed] = useState(false)
+  useEffect(() => { setFailed(false) }, [iconUrl])
+
+  if (iconUrl && !failed) {
+    return (
+      <img
+        src={iconUrl}
+        alt={fallbackName}
+        className={`${sizeClass} object-contain rounded-xl`}
+        onError={() => setFailed(true)}
+      />
+    )
+  }
+  return <span>{groupIcon(fallbackName)}</span>
+}
 
 // ─── storage modal (disks only) ───────────────────────────────────────────────
 function StorageModal({ onClose }) {
@@ -47,7 +78,7 @@ function StorageModal({ onClose }) {
   useEffect(() => {
     api.storage.info()
       .then(d => setDisks(d.disks || []))
-      .catch(() => { })
+      .catch(() => {})
       .finally(() => setLoading(false))
   }, [])
 
@@ -83,14 +114,16 @@ function StorageModal({ onClose }) {
                   </div>
                   <p className="text-xs text-[#64748b]">{disk.device} · {disk.fstype}</p>
                 </div>
-                <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${disk.percent > 85 ? 'bg-red-500/10 text-red-400' :
-                    disk.percent > 70 ? 'bg-yellow-500/10 text-yellow-400' :
-                      'bg-indigo-500/10 text-indigo-400'
-                  }`}>{disk.percent}%</span>
+                <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${
+                  disk.percent > 85 ? 'bg-red-500/10 text-red-400' :
+                  disk.percent > 70 ? 'bg-yellow-500/10 text-yellow-400' :
+                  'bg-indigo-500/10 text-indigo-400'
+                }`}>{disk.percent}%</span>
               </div>
               <div className="w-full bg-[#2a2d3e] rounded-full h-1.5 mt-2">
-                <div className={`h-1.5 rounded-full transition-all ${disk.percent > 85 ? 'bg-red-500' : disk.percent > 70 ? 'bg-yellow-500' : 'bg-indigo-500'
-                  }`} style={{ width: `${Math.min(disk.percent, 100)}%` }} />
+                <div className={`h-1.5 rounded-full transition-all ${
+                  disk.percent > 85 ? 'bg-red-500' : disk.percent > 70 ? 'bg-yellow-500' : 'bg-indigo-500'
+                }`} style={{ width: `${Math.min(disk.percent, 100)}%` }} />
               </div>
               <div className="flex justify-between mt-2 text-xs text-[#64748b]">
                 <span>{fmt(disk.used)} usado</span>
@@ -116,51 +149,49 @@ const GRADIENT_PRESETS = [
 ]
 
 const IMAGE_PRESETS = [
-  {
-    label: 'Nebulosa',
-    url: 'https://images6.alphacoders.com/109/thumb-1920-1096452.jpg',
-  },
-  {
-    label: 'Floresta',
-    url: 'https://th.bing.com/th/id/R.c4948d8a07e11b9c9b01a274a515adb1?rik=PmbX6HqLAhE83A&pid=ImgRaw&r=0',
-  },
-  {
-    label: 'Pôr do sol',
-    url: 'https://www.xtrafondos.com/wallpapers/pinos-y-montanas-al-atardecer-5146.jpg',
-  },
-  {
-    label: 'Paisagem',
-    url: 'https://images8.alphacoders.com/984/thumb-1920-984617.jpg',
-  },
+  { label: 'Nebulosa', url: 'https://images6.alphacoders.com/109/thumb-1920-1096452.jpg' },
+  { label: 'Floresta', url: 'https://th.bing.com/th/id/R.c4948d8a07e11b9c9b01a274a515adb1?rik=PmbX6HqLAhE83A&pid=ImgRaw&r=0' },
+  { label: 'Pôr do sol', url: 'https://www.xtrafondos.com/wallpapers/pinos-y-montanas-al-atardecer-5146.jpg' },
+  { label: 'Paisagem', url: 'https://images8.alphacoders.com/984/thumb-1920-984617.jpg' },
 ]
 
 function WallpaperPanel({ onClose }) {
   const [url, setUrl] = useState(localStorage.getItem('pulse_wallpaper_url') || '')
   const [preset, setPreset] = useState(localStorage.getItem('pulse_wallpaper_preset') || '')
-  const [nickName, setNickName] = useState(localStorage.getItem('pulse_display_name') || '')
+  const [nickName, setNickName] = useState(localStorage.getItem('pulse_display_name') || auth.getUser()?.display_name || '')
+  const [err, setErr] = useState('')
   const fileRef = useRef(null)
 
   function apply() {
-    localStorage.setItem('pulse_wallpaper_url', url)
-    localStorage.setItem('pulse_wallpaper_preset', preset)
-    if (nickName.trim()) localStorage.setItem('pulse_display_name', nickName.trim())
-    else localStorage.removeItem('pulse_display_name')
+    setErr('')
+    try {
+      localStorage.setItem('pulse_wallpaper_url', url)
+      localStorage.setItem('pulse_wallpaper_preset', preset)
+      if (nickName.trim()) localStorage.setItem('pulse_display_name', nickName.trim())
+      else localStorage.removeItem('pulse_display_name')
+    } catch {
+      setErr('Imagem muito grande para o navegador. Escolha uma imagem menor ou use URL.')
+      return
+    }
     window.dispatchEvent(new Event('wallpaper-change'))
-    // Persist to server so preferences survive incognito/other devices
     const user = auth.getUser()
     if (user) {
       api.users.savePreferences({
         display_name: nickName.trim(),
         wallpaper_url: url.startsWith('data:') ? '' : url,
         wallpaper_preset: preset,
-      }).catch(() => { })
+      }).catch(() => {})
     }
     onClose()
   }
+
   function clear() {
     localStorage.removeItem('pulse_wallpaper_url')
     localStorage.removeItem('pulse_wallpaper_preset')
     window.dispatchEvent(new Event('wallpaper-change'))
+    if (auth.getUser()) {
+      api.users.savePreferences({ wallpaper_url: '', wallpaper_preset: '' }).catch(() => {})
+    }
     onClose()
   }
 
@@ -187,7 +218,6 @@ function WallpaperPanel({ onClose }) {
         <button onClick={onClose} className="text-[#64748b] hover:text-white"><X size={14} /></button>
       </div>
 
-      {/* Image presets thumbnails */}
       <div>
         <p className="text-xs text-[#64748b] mb-2">Fotos</p>
         <div className="grid grid-cols-4 gap-2">
@@ -200,7 +230,6 @@ function WallpaperPanel({ onClose }) {
         </div>
       </div>
 
-      {/* Gradient presets */}
       <div>
         <p className="text-xs text-[#64748b] mb-2">Gradientes</p>
         <div className="grid grid-cols-3 gap-2">
@@ -214,7 +243,6 @@ function WallpaperPanel({ onClose }) {
         </div>
       </div>
 
-      {/* Custom URL */}
       <div>
         <p className="text-xs text-[#64748b] mb-1">URL personalizada</p>
         <input value={url.startsWith('data:') ? '' : url}
@@ -223,7 +251,6 @@ function WallpaperPanel({ onClose }) {
           className="w-full bg-[#0f1117] border border-[#2a2d3e] text-white text-xs rounded-lg px-3 py-2" />
       </div>
 
-      {/* Upload from PC */}
       <div>
         <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={handleFileUpload} />
         <button onClick={() => fileRef.current?.click()}
@@ -233,13 +260,14 @@ function WallpaperPanel({ onClose }) {
         </button>
       </div>
 
-      {/* Display name */}
       <div>
         <p className="text-xs text-[#64748b] mb-1">Seu nome (saudação)</p>
         <input value={nickName} onChange={e => setNickName(e.target.value)}
           placeholder="Ex: João"
           className="w-full bg-[#0f1117] border border-[#2a2d3e] text-white text-xs rounded-lg px-3 py-2" />
       </div>
+
+      {err && <p className="text-xs text-red-400">{err}</p>}
 
       <div className="flex gap-2">
         <button onClick={clear} className="flex-1 py-2 bg-[#2a2d3e] text-[#94a3b8] rounded-lg text-xs hover:text-white">Limpar</button>
@@ -249,48 +277,59 @@ function WallpaperPanel({ onClose }) {
   )
 }
 
-// ─── group tile ───────────────────────────────────────────────────────────────
-function InstallingTile({ item, hasWallpaper }) {
+// ─── installing / failed tile ─────────────────────────────────────────────────
+function InstallingTile({ item, hasWallpaper, onDismiss }) {
   const isErr = item.status === 'error'
   return (
-    <div className={`relative border rounded-2xl p-4 flex flex-col items-center justify-center gap-3 w-[120px] h-[148px] flex-shrink-0 animate-pulse ${hasWallpaper ? 'bg-black/30 backdrop-blur-md border-indigo-400/30' : 'bg-[#1a1d27] border-[#2a2d3e]'}`}>
+    <div className={`relative border rounded-2xl p-4 flex flex-col items-center justify-center gap-2.5 w-[120px] h-[148px] flex-shrink-0 ${!isErr ? 'animate-pulse' : ''} ${hasWallpaper ? 'bg-black/30 backdrop-blur-md border-indigo-400/30' : 'bg-[#1a1d27] border-[#2a2d3e]'}`}>
+      {isErr && item.app_id && (
+        <button
+          onClick={() => onDismiss(item.app_id)}
+          title="Remover instalação com erro"
+          className="absolute top-2 right-2 p-1 text-red-400/70 hover:text-red-300 rounded-md"
+        >
+          <Trash2 size={12} />
+        </button>
+      )}
       <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-[#2a2d3e] to-[#1a1d27] flex items-center justify-center text-3xl shadow-inner relative">
-        {item.icon_url ? (
-          <img src={item.icon_url} alt="" className="w-10 h-10 object-contain rounded-xl opacity-50" />
-        ) : (
-          <span className="opacity-50">{groupIcon(item.name)}</span>
-        )}
+        <div className="opacity-40">
+          <TileArtwork iconUrl={item.icon_url} fallbackName={item.display_name || item.name} />
+        </div>
         <div className="absolute inset-0 flex items-center justify-center">
           {isErr ? <AlertCircle size={24} className="text-red-400" /> : <Loader2 size={24} className="text-indigo-400 animate-spin" />}
         </div>
       </div>
-      <div className="text-center px-1">
+      <div className="text-center px-1 w-full">
         <p className="text-xs font-semibold text-white truncate w-full">{item.display_name || item.name}</p>
-        <p className={`text-[10px] mt-1 font-bold ${isErr ? 'text-red-400' : 'text-indigo-400'}`}>
+        <p className={`text-[10px] mt-0.5 font-bold ${isErr ? 'text-red-400' : 'text-indigo-400'}`}>
           {isErr ? 'ERRO' : 'BAIXANDO...'}
         </p>
       </div>
-      {!isErr && (
-        <div className="w-full bg-white/10 rounded-full h-1 overflow-hidden mt-1">
+      {!isErr ? (
+        <div className="w-full bg-white/10 rounded-full h-1 overflow-hidden mt-0.5">
           <div className="h-full bg-indigo-500 animate-[loading_1.5s_ease-in-out_infinite]" style={{ width: '40%' }} />
         </div>
-      )}
-      {isErr && (
-         <button onClick={() => alert(item.error)} className="text-[9px] text-red-400/70 hover:underline">Ver erro</button>
+      ) : (
+        <button onClick={() => alert(item.error || 'Falha na instalação')} className="text-[9px] text-red-400/80 hover:underline">
+          Ver erro
+        </button>
       )}
     </div>
   )
 }
 
-
-function GroupTile({ group, onStart, onStop, onRestart, busy, hasWallpaper }) {
-  if (group.is_pending) return <InstallingTile item={group} hasWallpaper={hasWallpaper} />
+function GroupTile({ group, onStart, onStop, onRestart, onDismissPending, busy, hasWallpaper }) {
+  if (group.is_pending) return <InstallingTile item={group} hasWallpaper={hasWallpaper} onDismiss={onDismissPending} />
   const running = group.status === 'running'
   const partial = group.status === 'partial'
   const navigate = useNavigate()
 
-  const portEntry = Object.entries(group.ports || {})[0]
-  const hostPort = portEntry ? portEntry[1]?.[0] : null
+  const webUrl = buildWebUiUrl({
+    scheme: group.webui_scheme || 'http',
+    port: group.webui_port,
+    path: group.webui_path || '/',
+    ports: group.ports || {},
+  })
 
   const statusColor = running
     ? 'bg-green-400 shadow-[0_0_6px_rgba(74,222,128,0.6)]'
@@ -305,22 +344,15 @@ function GroupTile({ group, onStart, onStop, onRestart, busy, hasWallpaper }) {
     <div className={`group relative bg-[#1a1d27]/80 backdrop-blur-sm border rounded-2xl p-4 flex flex-col items-center gap-3 transition-all w-[120px] h-[148px] flex-shrink-0 ${borderColor}`}>
       <div className={`absolute top-3 right-3 w-2 h-2 rounded-full ${statusColor}`} />
 
-      {/* Icon → open app */}
-      {hostPort && running ? (
-        <a href={`http://${location.hostname}:${hostPort}`} target="_blank" rel="noreferrer"
+      {webUrl && (running || partial) ? (
+        <a href={webUrl} target="_blank" rel="noreferrer"
           onClick={e => e.stopPropagation()}
           className="w-14 h-14 rounded-2xl bg-gradient-to-br from-[#2a2d3e] to-[#1a1d27] flex items-center justify-center text-3xl shadow-inner hover:from-[#6366f1]/20 hover:scale-105 transition-all overflow-hidden">
-          {group.icon_url
-            ? <img src={group.icon_url} alt={group.display_name} className="w-10 h-10 object-contain rounded-xl" onError={e => { e.target.style.display = 'none'; e.target.nextSibling.style.display = 'flex' }} />
-            : null}
-          <span style={{ display: group.icon_url ? 'none' : 'flex' }}>{groupIcon(group.display_name || group.name)}</span>
+          <TileArtwork iconUrl={group.icon_url} fallbackName={group.display_name || group.name} />
         </a>
       ) : (
         <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-[#2a2d3e] to-[#1a1d27] flex items-center justify-center text-3xl shadow-inner overflow-hidden">
-          {group.icon_url
-            ? <img src={group.icon_url} alt={group.display_name} className="w-10 h-10 object-contain rounded-xl" onError={e => { e.target.style.display = 'none'; e.target.nextSibling.style.display = 'flex' }} />
-            : null}
-          <span style={{ display: group.icon_url ? 'none' : 'flex' }}>{groupIcon(group.display_name || group.name)}</span>
+          <TileArtwork iconUrl={group.icon_url} fallbackName={group.display_name || group.name} />
         </div>
       )}
 
@@ -342,16 +374,18 @@ function GroupTile({ group, onStart, onStop, onRestart, busy, hasWallpaper }) {
             className="p-1 rounded-lg bg-green-500/20 text-green-400 hover:bg-green-500/30 disabled:opacity-40">
             <Play size={11} />
           </button>
-        ) : (
+        ) : !group.is_core ? (
           <button onClick={e => { e.stopPropagation(); onStop(group.id) }} disabled={busy}
             className="p-1 rounded-lg bg-red-500/20 text-red-400 hover:bg-red-500/30 disabled:opacity-40">
             <Square size={11} />
           </button>
+        ) : null}
+        {!group.is_core && (
+          <button onClick={e => { e.stopPropagation(); onRestart(group.id) }} disabled={busy}
+            className="p-1 rounded-lg bg-yellow-500/20 text-yellow-400 hover:bg-yellow-500/30 disabled:opacity-40">
+            <RotateCw size={11} />
+          </button>
         )}
-        <button onClick={e => { e.stopPropagation(); onRestart(group.id) }} disabled={busy}
-          className="p-1 rounded-lg bg-yellow-500/20 text-yellow-400 hover:bg-yellow-500/30 disabled:opacity-40">
-          <RotateCw size={11} />
-        </button>
         <button onClick={e => { e.stopPropagation(); navigate('/containers', { state: { group: group.id } }) }}
           className="p-1 rounded-lg bg-[#6366f1]/20 text-indigo-400 hover:bg-[#6366f1]/30" title="Ver containers">
           <ExternalLink size={11} />
@@ -362,13 +396,19 @@ function GroupTile({ group, onStart, onStop, onRestart, busy, hasWallpaper }) {
 }
 
 // ─── container tile (ungrouped mode) ──────────────────────────────────────────
-function ContainerTile({ container, projectName, onStart, onStop, onRestart, busy, hasWallpaper }) {
-  if (container.is_pending) return <InstallingTile item={container} hasWallpaper={hasWallpaper} />
+function ContainerTile({ container, projectName, onStart, onStop, onRestart, onDismissPending, busy, hasWallpaper }) {
+  if (container.is_pending) return <InstallingTile item={container} hasWallpaper={hasWallpaper} onDismiss={onDismissPending} />
   const running = container.status === 'running'
   const navigate = useNavigate()
+  const labels = container.labels || {}
+  const isCore = labels['pulse.core'] === 'true' || container.name === 'pulse_backend'
 
-  const portEntry = Object.entries(container.ports || {})[0]
-  const hostPort = portEntry ? portEntry[1]?.[0] : null
+  const webUrl = buildWebUiUrl({
+    scheme: labels['pulse.webui_scheme'] || 'http',
+    port: labels['pulse.webui_port'],
+    path: labels['pulse.webui_path'] || '/',
+    ports: container.ports || {},
+  })
 
   const statusColor = running
     ? 'bg-green-400 shadow-[0_0_6px_rgba(74,222,128,0.6)]'
@@ -378,21 +418,22 @@ function ContainerTile({ container, projectName, onStart, onStop, onRestart, bus
     ? 'border-[#2a2d3e] hover:border-[#6366f1]/40'
     : 'border-[#2a2d3e]/50 opacity-60'
 
-  const displayName = container.labels?.['pulse.display_name'] || container.name.replace(/^pulse_/, '').replace(/[-_]/g, ' ').replace(/\b\w/g, c => c.toUpperCase())
+  const displayName = labels['pulse.display_name'] || container.name.replace(/^pulse_/, '').replace(/[-_]/g, ' ').replace(/\b\w/g, c => c.toUpperCase())
+  const iconUrl = labels['pulse.icon'] || ''
 
   return (
     <div className={`group relative bg-[#1a1d27]/80 backdrop-blur-sm border rounded-2xl p-4 flex flex-col items-center gap-2 transition-all w-[120px] h-[148px] flex-shrink-0 ${borderColor}`}>
       <div className={`absolute top-3 right-3 w-2 h-2 rounded-full ${statusColor}`} />
 
-      {hostPort && running ? (
-        <a href={`http://${location.hostname}:${hostPort}`} target="_blank" rel="noreferrer"
+      {webUrl && running ? (
+        <a href={webUrl} target="_blank" rel="noreferrer"
           onClick={e => e.stopPropagation()}
-          className="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#2a2d3e] to-[#1a1d27] flex items-center justify-center text-2xl shadow-inner hover:from-[#6366f1]/20 hover:scale-105 transition-all">
-          {groupIcon(container.name)}
+          className="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#2a2d3e] to-[#1a1d27] flex items-center justify-center text-2xl shadow-inner hover:from-[#6366f1]/20 hover:scale-105 transition-all overflow-hidden">
+          <TileArtwork iconUrl={iconUrl} fallbackName={displayName || container.name} sizeClass="w-8 h-8" />
         </a>
       ) : (
-        <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#2a2d3e] to-[#1a1d27] flex items-center justify-center text-2xl shadow-inner">
-          {groupIcon(container.name)}
+        <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#2a2d3e] to-[#1a1d27] flex items-center justify-center text-2xl shadow-inner overflow-hidden">
+          <TileArtwork iconUrl={iconUrl} fallbackName={displayName || container.name} sizeClass="w-8 h-8" />
         </div>
       )}
 
@@ -414,16 +455,18 @@ function ContainerTile({ container, projectName, onStart, onStop, onRestart, bus
             className="p-1 rounded-lg bg-green-500/20 text-green-400 hover:bg-green-500/30 disabled:opacity-40">
             <Play size={11} />
           </button>
-        ) : (
+        ) : !isCore ? (
           <button onClick={e => { e.stopPropagation(); onStop(container.id) }} disabled={busy}
             className="p-1 rounded-lg bg-red-500/20 text-red-400 hover:bg-red-500/30 disabled:opacity-40">
             <Square size={11} />
           </button>
+        ) : null}
+        {!isCore && (
+          <button onClick={e => { e.stopPropagation(); onRestart(container.id) }} disabled={busy}
+            className="p-1 rounded-lg bg-yellow-500/20 text-yellow-400 hover:bg-yellow-500/30 disabled:opacity-40">
+            <RotateCw size={11} />
+          </button>
         )}
-        <button onClick={e => { e.stopPropagation(); onRestart(container.id) }} disabled={busy}
-          className="p-1 rounded-lg bg-yellow-500/20 text-yellow-400 hover:bg-yellow-500/30 disabled:opacity-40">
-          <RotateCw size={11} />
-        </button>
         <button onClick={e => { e.stopPropagation(); navigate('/containers', { state: { highlight: container.id } }) }}
           className="p-1 rounded-lg bg-[#6366f1]/20 text-indigo-400 hover:bg-[#6366f1]/30" title="Ver container">
           <ExternalLink size={11} />
@@ -435,7 +478,6 @@ function ContainerTile({ container, projectName, onStart, onStop, onRestart, bus
 
 // ─── visibility filter panel ──────────────────────────────────────────────────
 function VisibilityPanel({ onClose, groups, hidden, setHidden }) {
-  // Build flat list of all containers with their project names
   const allItems = []
   groups.forEach(g => {
     g.containers.forEach(c => {
@@ -448,10 +490,17 @@ function VisibilityPanel({ onClose, groups, hidden, setHidden }) {
     })
   })
 
+  function persistHidden(next) {
+    localStorage.setItem('pulse_dash_hidden', JSON.stringify(next))
+    if (auth.getUser()) {
+      api.users.savePreferences({ dash_hidden: next }).catch(() => {})
+    }
+  }
+
   function toggle(name) {
     setHidden(prev => {
       const next = prev.includes(name) ? prev.filter(x => x !== name) : [...prev, name]
-      localStorage.setItem('pulse_dash_hidden', JSON.stringify(next))
+      persistHidden(next)
       return next
     })
   }
@@ -459,12 +508,15 @@ function VisibilityPanel({ onClose, groups, hidden, setHidden }) {
   function showAll() {
     setHidden([])
     localStorage.removeItem('pulse_dash_hidden')
+    if (auth.getUser()) {
+      api.users.savePreferences({ dash_hidden: [] }).catch(() => {})
+    }
   }
 
   function hideAll() {
     const names = allItems.map(i => i.name)
     setHidden(names)
-    localStorage.setItem('pulse_dash_hidden', JSON.stringify(names))
+    persistHidden(names)
   }
 
   return (
@@ -487,10 +539,8 @@ function VisibilityPanel({ onClose, groups, hidden, setHidden }) {
           const isHidden = hidden.includes(item.name)
           return (
             <button key={item.id} onClick={() => toggle(item.name)}
-              className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-left transition-all ${isHidden ? 'opacity-40 hover:opacity-70' : 'hover:bg-white/5'
-                }`}>
-              <div className={`w-4 h-4 rounded flex items-center justify-center flex-shrink-0 transition-all ${isHidden ? 'bg-[#2a2d3e] border border-[#475569]' : 'bg-indigo-500 border border-indigo-400'
-                }`}>
+              className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-left transition-all ${isHidden ? 'opacity-40 hover:opacity-70' : 'hover:bg-white/5'}`}>
+              <div className={`w-4 h-4 rounded flex items-center justify-center flex-shrink-0 transition-all ${isHidden ? 'bg-[#2a2d3e] border border-[#475569]' : 'bg-indigo-500 border border-indigo-400'}`}>
                 {!isHidden && <Check size={10} className="text-white" />}
               </div>
               <div className="flex-1 min-w-0">
@@ -521,7 +571,7 @@ function getDisplayName() {
   return auth.getUser()?.display_name || ''
 }
 
-export default function Dashboard() {
+export default function Dashboard({ isVisible = true }) {
   const [groups, setGroups] = useState([])
   const [metrics, setMetrics] = useState(null)
   const [busy, setBusy] = useState({})
@@ -543,25 +593,33 @@ export default function Dashboard() {
     return () => window.removeEventListener('wallpaper-change', handler)
   }, [])
 
-  // Close filter panel on outside click
+  // Close filter & settings panels on outside click
   useEffect(() => {
     function handleClick(e) {
-      if (filterRef.current && !filterRef.current.contains(e.target)) setFilterOpen(false)
+      if (filterOpen && filterRef.current && !filterRef.current.contains(e.target)) {
+        setFilterOpen(false)
+      }
+      if (settingsOpen && settingsRef.current && !settingsRef.current.contains(e.target)) {
+        setSettingsOpen(false)
+      }
     }
-    if (filterOpen) document.addEventListener('mousedown', handleClick)
+    if (filterOpen || settingsOpen) document.addEventListener('mousedown', handleClick)
     return () => document.removeEventListener('mousedown', handleClick)
-  }, [filterOpen])
+  }, [filterOpen, settingsOpen])
 
   function toggleViewMode() {
     const next = viewMode === 'grouped' ? 'ungrouped' : 'grouped'
     setViewMode(next)
     localStorage.setItem('pulse_dash_view', next)
+    if (auth.getUser()) {
+      api.users.savePreferences({ dash_view: next }).catch(() => {})
+    }
   }
 
   async function loadGroups(force = false) {
     try {
       if (force) bust('dash_groups')
-      const data = await memCache('dash_groups', 5000, api.groups.list)
+      const data = await memCache('dash_groups', 4000, api.groups.list)
       setGroups(data)
     } catch (e) { console.error(e) }
   }
@@ -569,22 +627,52 @@ export default function Dashboard() {
   useEffect(() => {
     loadGroups()
     const ws = metricsSocket(setMetrics)
-    const interval = setInterval(() => loadGroups(), 10000)
-    return () => { ws.close(); clearInterval(interval) }
+    const onAppsChanged = () => loadGroups(true)
+    window.addEventListener('pulse-apps-changed', onAppsChanged)
+    return () => {
+      ws.close()
+      window.removeEventListener('pulse-apps-changed', onAppsChanged)
+    }
   }, [])
+
+  // Poll faster while an app is actively installing so progress feels instant
+  const hasInstalling = groups.some(g => g.is_pending && g.status === 'installing')
+  useEffect(() => {
+    const ms = hasInstalling ? 2500 : 10000
+    const interval = setInterval(() => loadGroups(hasInstalling), ms)
+    return () => clearInterval(interval)
+  }, [hasInstalling])
+
+  useEffect(() => {
+    if (isVisible) loadGroups(false)
+  }, [isVisible])
 
   async function groupAction(id, fn) {
     setBusy(b => ({ ...b, [id]: true }))
-    try { bust('dash_groups'); await fn(); await loadGroups(true) }
-    catch (e) { alert(e.message) }
+    try {
+      await fn()
+      bust('dash_groups', 'store_installed')
+      await loadGroups(true)
+    } catch (e) { alert(e.message) }
     finally { setBusy(b => ({ ...b, [id]: false })) }
   }
 
   async function containerAction(containerId, fn) {
     setBusy(b => ({ ...b, [containerId]: true }))
-    try { bust('dash_groups'); await fn(); await loadGroups(true) }
-    catch (e) { alert(e.message) }
+    try {
+      await fn()
+      bust('dash_groups', 'store_installed')
+      await loadGroups(true)
+    } catch (e) { alert(e.message) }
     finally { setBusy(b => ({ ...b, [containerId]: false })) }
+  }
+
+  async function dismissPendingApp(appId) {
+    try {
+      await api.apps.uninstall(appId, false)
+      bust('dash_groups', 'store_installed')
+      await loadGroups(true)
+    } catch (e) { alert(e.message) }
   }
 
   const hasWallpaper = !!(wallpaper.backgroundImage || wallpaper.background)
@@ -592,9 +680,14 @@ export default function Dashboard() {
     ? 'bg-black/30 backdrop-blur-md border-white/10'
     : 'bg-[#1a1d27] border-[#2a2d3e]'
 
-  // ─── Build flat container list for ungrouped mode ───────
+  // ─── Flat container list for ungrouped mode (including pending installs) ──
   const allContainers = []
+  const pendingItems = []
   groups.forEach(g => {
+    if (g.is_pending) {
+      pendingItems.push(g)
+      return
+    }
     g.containers.forEach(c => {
       allContainers.push({
         ...c,
@@ -604,37 +697,43 @@ export default function Dashboard() {
     })
   })
   const visibleContainers = allContainers.filter(c => !hidden.includes(c.name))
-  const runningContainers = visibleContainers.filter(c => c.status === 'running')
+  const runningContainers = [...pendingItems, ...visibleContainers.filter(c => c.status === 'running')]
   const stoppedContainers = visibleContainers.filter(c => c.status !== 'running')
 
-  // ─── Grouped mode filters (also apply hidden) ──────────
+  // ─── Grouped mode filters (recompute status from visible containers) ──────
   const filteredGroups = groups.map(g => {
+    if (g.is_pending) return g
     const visibleCs = g.containers.filter(c => !hidden.includes(c.name))
     if (visibleCs.length === 0) return null
-    return { ...g, containers: visibleCs }
+    const statuses = visibleCs.map(c => c.status)
+    const status = statuses.every(s => s === 'running')
+      ? 'running'
+      : statuses.some(s => s === 'running')
+        ? 'partial'
+        : 'stopped'
+    return { ...g, containers: visibleCs, status }
   }).filter(Boolean)
-  const runningGroups = filteredGroups.filter(g => g.status === 'running' || g.status === 'partial')
-  const stoppedGroups = filteredGroups.filter(g => g.status === 'stopped')
+
+  const runningGroups = filteredGroups.filter(g => g.is_pending || g.status === 'running' || g.status === 'partial')
+  const stoppedGroups = filteredGroups.filter(g => !g.is_pending && g.status === 'stopped')
 
   return (
-    <div className="h-full overflow-y-auto relative">
+    <div className="min-h-full relative">
       {storageOpen && <StorageModal onClose={() => setStorageOpen(false)} />}
 
-      <div className="relative z-10 p-8 space-y-8">
+      <div className="relative z-10 p-8 pb-28 space-y-8">
         {/* Header row */}
         <div className="flex items-start justify-between pt-4">
           <p className="text-3xl font-bold text-white drop-shadow">
             {greeting()}{getDisplayName() ? `, ${getDisplayName()}` : ''}.
           </p>
           <div className="flex items-center gap-2">
-            {/* View mode toggle */}
             <button onClick={toggleViewMode}
-              className={`p-2 rounded-xl transition-colors bg-black/20 backdrop-blur-sm text-[#94a3b8] hover:text-white`}
+              className="p-2 rounded-xl transition-colors bg-black/20 backdrop-blur-sm text-[#94a3b8] hover:text-white"
               title={viewMode === 'grouped' ? 'Desagrupar containers' : 'Agrupar containers'}>
               {viewMode === 'grouped' ? <LayoutList size={16} /> : <Layers size={16} />}
             </button>
 
-            {/* Visibility filter */}
             <div className="relative" ref={filterRef}>
               <button onClick={() => { setFilterOpen(o => !o); setSettingsOpen(false) }}
                 className={`p-2 rounded-xl transition-colors ${filterOpen ? 'bg-[#6366f1] text-white' : 'bg-black/20 backdrop-blur-sm text-[#94a3b8] hover:text-white'}`}
@@ -653,7 +752,6 @@ export default function Dashboard() {
               {filterOpen && <VisibilityPanel onClose={() => setFilterOpen(false)} groups={groups} hidden={hidden} setHidden={setHidden} />}
             </div>
 
-            {/* Appearance */}
             <div className="relative" ref={settingsRef}>
               <button onClick={() => { setSettingsOpen(o => !o); setFilterOpen(false) }}
                 className={`p-2 rounded-xl transition-colors ${settingsOpen ? 'bg-[#6366f1] text-white' : 'bg-black/20 backdrop-blur-sm text-[#94a3b8] hover:text-white'}`}
@@ -682,7 +780,7 @@ export default function Dashboard() {
               <p className="text-xs text-[#64748b]">de {fmt(metrics.disk.total)}</p>
               <div className="w-full bg-white/10 rounded-full h-1.5 mt-2">
                 <div className={`h-1.5 rounded-full ${metrics.disk.percent > 85 ? 'bg-red-500' : metrics.disk.percent > 70 ? 'bg-yellow-500' : 'bg-indigo-500'}`}
-                  style={{ width: `${metrics.disk.percent}%` }} />
+                  style={{ width: `${Math.min(metrics.disk.percent, 100)}%` }} />
               </div>
             </div>
 
@@ -719,7 +817,7 @@ export default function Dashboard() {
               <p className="text-xs text-[#64748b]">de {fmt(metrics.memory.total)}</p>
               <div className="w-full bg-white/10 rounded-full h-1.5 mt-2">
                 <div className={`h-1.5 rounded-full ${metrics.memory.percent > 90 ? 'bg-red-500' : metrics.memory.percent > 75 ? 'bg-yellow-500' : 'bg-indigo-500'}`}
-                  style={{ width: `${metrics.memory.percent}%` }} />
+                  style={{ width: `${Math.min(metrics.memory.percent, 100)}%` }} />
               </div>
             </div>
           </div>
@@ -727,7 +825,6 @@ export default function Dashboard() {
 
         {/* Fixed tiles + running apps */}
         <div className="flex flex-wrap gap-4">
-          {/* Storage tile — always visible */}
           <div onClick={() => setStorageOpen(true)}
             className={`w-[120px] h-[148px] flex-shrink-0 border rounded-2xl p-4 flex flex-col items-center gap-3 cursor-pointer transition-all hover:border-indigo-400/40 ${hasWallpaper ? 'bg-black/30 backdrop-blur-md border-white/10' : 'bg-[#1a1d27] border-[#2a2d3e]'}`}>
             <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-indigo-500/20 to-purple-500/20 border border-indigo-400/20 flex items-center justify-center">
@@ -739,21 +836,21 @@ export default function Dashboard() {
             </div>
           </div>
 
-          {/* ─── GROUPED VIEW ─── */}
           {viewMode === 'grouped' && runningGroups.map(g => (
             <GroupTile key={g.id} group={g} busy={busy[g.id]} hasWallpaper={hasWallpaper}
               onStart={id => groupAction(id, () => api.groups.start(id))}
               onStop={id => groupAction(id, () => api.groups.stop(id))}
               onRestart={id => groupAction(id, () => api.groups.restart(id))}
+              onDismissPending={dismissPendingApp}
             />
           ))}
 
-          {/* ─── UNGROUPED VIEW ─── */}
           {viewMode === 'ungrouped' && runningContainers.map(c => (
             <ContainerTile key={c.id} container={c} projectName={c.projectName} busy={busy[c.id]} hasWallpaper={hasWallpaper}
               onStart={id => containerAction(id, () => api.containers.start(id))}
               onStop={id => containerAction(id, () => api.containers.stop(id))}
               onRestart={id => containerAction(id, () => api.containers.restart(id))}
+              onDismissPending={dismissPendingApp}
             />
           ))}
 
@@ -774,6 +871,7 @@ export default function Dashboard() {
                   onStart={id => groupAction(id, () => api.groups.start(id))}
                   onStop={id => groupAction(id, () => api.groups.stop(id))}
                   onRestart={id => groupAction(id, () => api.groups.restart(id))}
+                  onDismissPending={dismissPendingApp}
                 />
               ))}
             </div>
@@ -789,6 +887,7 @@ export default function Dashboard() {
                   onStart={id => containerAction(id, () => api.containers.start(id))}
                   onStop={id => containerAction(id, () => api.containers.stop(id))}
                   onRestart={id => containerAction(id, () => api.containers.restart(id))}
+                  onDismissPending={dismissPendingApp}
                 />
               ))}
             </div>
@@ -798,24 +897,7 @@ export default function Dashboard() {
         {groups.length === 0 && (
           <div className="text-center py-20">
             <p className="text-5xl mb-4">📦</p>
-            <p className="text-[#64748b] text-sm drop-shadow">
-              Nenhum container.{' '}
-              <span className="text-indigo-400 cursor-pointer hover:underline" onClick={() => navigate('/store')}>
-                Instale um app
-              </span>
-            </p>
-          </div>
-        )}
-
-        {groups.length > 0 && viewMode === 'ungrouped' && visibleContainers.length === 0 && (
-          <div className="text-center py-12">
-            <p className="text-3xl mb-3">👁️‍🗨️</p>
-            <p className="text-[#64748b] text-sm drop-shadow">
-              Todos os containers estão ocultos.{' '}
-              <span className="text-indigo-400 cursor-pointer hover:underline" onClick={() => setFilterOpen(true)}>
-                Ajustar filtros
-              </span>
-            </p>
+            <p className="text-sm text-[#94a3b8]">Nenhum container encontrado</p>
           </div>
         )}
       </div>

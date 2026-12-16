@@ -1,29 +1,47 @@
+# ─── Stage 1: Build React frontend (uses pre-built dist if synced, else builds) ─
+FROM node:20-alpine AS frontend-builder
+WORKDIR /frontend
+ENV NODE_OPTIONS="--max-old-space-size=512"
+COPY frontend/ ./
+RUN if [ ! -f dist/index.html ]; then \
+      echo "[Pulse] Building frontend with Vite..." && \
+      npm ci --no-audit --no-fund && \
+      npm run build; \
+    else \
+      echo "[Pulse] Using pre-built frontend/dist"; \
+    fi
+
+# ─── Stage 2: Lightweight static Docker CLI binary (no daemon bloat) ─────────
+FROM docker:27-cli AS docker-cli
+
+# ─── Stage 3: FastAPI runtime ────────────────────────────────────────────────
 FROM python:3.12-slim
 
 WORKDIR /app
 
-# Install system dependencies
+# Install lightweight host utilities (nsenter, lsblk, blkid, mount)
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    docker.io \
     util-linux \
+    procps \
     && rm -rf /var/lib/apt/lists/*
 
-# Install Python deps (psutil has pre-built wheels for arm64, no gcc needed)
+# Copy standalone docker CLI binary for container terminal exec
+COPY --from=docker-cli /usr/local/bin/docker /usr/bin/docker
+
+# Install Python deps (psutil has pre-built wheels for arm64)
 COPY core/requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Copy backend source
+# Copy backend source & built-in templates
 COPY core/ /app/
-
-# Copy app templates
 COPY apps/ /app/apps/
 
-# Copy pre-built frontend (built locally before docker build)
-COPY frontend/dist/ /app/frontend/dist/
+# Copy compiled frontend SPA from Stage 1
+COPY --from=frontend-builder /frontend/dist/ /app/frontend/dist/
 
 # Copy entrypoint
 COPY docker/entrypoint.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh
+RUN sed -i 's/\r$//' /entrypoint.sh && chmod +x /entrypoint.sh
 
 # Create data dirs
 RUN mkdir -p /app/data/apps /app/data/configs

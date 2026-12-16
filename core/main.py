@@ -5,18 +5,22 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Depends, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import FileResponse
 from starlette.types import Scope
 from pydantic import BaseModel
 
 
 class SPAStaticFiles(StaticFiles):
-    """Serve index.html for any path that isn't a real static file (SPA fallback)."""
+    """Serve index.html for client-side SPA routes that aren't real static files or API paths."""
     async def get_response(self, path: str, scope: Scope):
         try:
             return await super().get_response(path, scope)
-        except Exception:
-            return FileResponse(Path(self.directory) / "index.html")
+        except StarletteHTTPException as exc:
+            norm = path.lstrip("/")
+            if exc.status_code == 404 and not norm.startswith("api/") and norm != "api" and not norm.startswith("assets/"):
+                return FileResponse(Path(self.directory) / "index.html")
+            raise
 
 
 from api.routes import containers, apps, metrics, logs, system, groups, storage, files, terminal, users, stores, dns
@@ -25,8 +29,13 @@ from api.auth import verify_key, auth_enabled, setup_required, save_key
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Pre-warm the store cache in background so first App Store load is fast
-    loop = asyncio.get_event_loop()
+    # Prime non-blocking CPU counter and pre-warm store cache in background
+    try:
+        import psutil
+        psutil.cpu_percent(interval=None)
+    except Exception:
+        pass
+    loop = asyncio.get_running_loop()
     loop.run_in_executor(None, _prewarm_store)
     yield
 
@@ -50,7 +59,7 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_credentials=True,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -70,19 +79,19 @@ app.include_router(stores.router, prefix="/api/stores", tags=["stores"])
 app.include_router(dns.router,   prefix="/api/dns",    tags=["dns"])
 
 
-@app.get("/api/health", dependencies=[])
+@app.get("/api/health")
 async def health():
     return {"status": "ok", "version": "1.0.0"}
 
 
-@app.get("/api/auth/status", dependencies=[])
+@app.get("/api/auth/status")
 async def auth_status():
     from services.user_service import any_users_exist
     multi = any_users_exist()
     return {
-        "auth_enabled":  auth_enabled(),
+        "auth_enabled":   auth_enabled(),
         "setup_required": setup_required(),
-        "multi_user":    multi,
+        "multi_user":     multi,
     }
 
 
@@ -95,7 +104,7 @@ class SetupRequest(BaseModel):
     key: str
 
 
-@app.post("/api/auth/setup", dependencies=[])
+@app.post("/api/auth/setup")
 async def auth_setup(req: SetupRequest):
     if not setup_required():
         raise HTTPException(status_code=400, detail="Auth already configured")
@@ -116,30 +125,41 @@ class SetupUserRequest(BaseModel):
     display_name: str = ""
 
 
-@app.post("/api/auth/login", dependencies=[])
+@app.post("/api/auth/login")
 async def auth_login(req: LoginRequest):
     from services.user_service import verify_password, any_users_exist
     if not any_users_exist():
         raise HTTPException(status_code=400, detail="No users configured")
-    user = verify_password(req.username, req.password)
+    user = verify_password(req.username.strip(), req.password)
     if not user:
         raise HTTPException(status_code=401, detail="Invalid credentials")
     return {"username": user["username"], "role": user["role"], "display_name": user.get("display_name", user["username"])}
 
 
-@app.post("/api/auth/setup-user", dependencies=[])
+@app.post("/api/auth/setup-user")
 async def auth_setup_user(req: SetupUserRequest):
-    """Create the first admin user (only works when no users exist)."""
-    from services.user_service import any_users_exist, create_user
-    if any_users_exist():
-        raise HTTPException(status_code=400, detail="Users already configured")
+    """Create the first admin user (only works when no auth/users exist yet)."""
+    from services.user_service import create_user
+    if not setup_required():
+        raise HTTPException(status_code=400, detail="Auth already configured")
+    username = req.username.strip()
+    if not username:
+        raise HTTPException(status_code=400, detail="Username is required")
     if len(req.password) < 8:
         raise HTTPException(status_code=400, detail="Password must be at least 8 characters")
-    user = create_user(req.username, req.password, "admin", req.display_name or req.username)
+    try:
+        user = create_user(username, req.password, "admin", req.display_name.strip() or username)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     return {"username": user["username"], "role": user["role"], "display_name": user["display_name"]}
 
 
 # Static files mount LAST — catch-all, must come after all API routes
-frontend_path = "/app/frontend/dist"
+frontend_path = os.getenv("PULSE_FRONTEND_DIST", "/app/frontend/dist")
+if not os.path.exists(frontend_path):
+    local_dist = Path(__file__).resolve().parent.parent / "frontend" / "dist"
+    if local_dist.exists():
+        frontend_path = str(local_dist)
+
 if os.path.exists(frontend_path):
     app.mount("/", SPAStaticFiles(directory=frontend_path, html=True), name="frontend")

@@ -1,7 +1,6 @@
-from fastapi import APIRouter, HTTPException, BackgroundTasks
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
-from typing import Optional
-from services import store_registry, store_service
+from services import store_registry, store_service, zip_store_service
 
 router = APIRouter()
 
@@ -25,7 +24,8 @@ def list_stores():
 @router.post("/")
 def add_store(req: AddStoreRequest):
     try:
-        return store_registry.add_store(req.id, req.name, req.url, req.type)
+        entry = store_registry.add_store(req.id, req.name, req.url, req.type)
+        return entry
     except ValueError as e:
         raise HTTPException(400, str(e))
 
@@ -33,6 +33,7 @@ def add_store(req: AddStoreRequest):
 @router.delete("/{store_id}")
 def remove_store(store_id: str):
     store_registry.remove_store(store_id)
+    zip_store_service.bust(store_id)
     return {"ok": True}
 
 
@@ -45,12 +46,12 @@ def toggle_store(store_id: str, req: ToggleStoreRequest):
 
 
 @router.post("/{store_id}/refresh")
-def refresh_store(store_id: str, background_tasks: BackgroundTasks):
-    background_tasks.add_task(store_service.refresh_store, store_id)
-    return {"ok": True, "message": f"Refreshing store '{store_id}' in background"}
+def refresh_store(store_id: str):
+    count = store_service.refresh_store(store_id)
+    return {"ok": True, "refreshed": count}
 
 
 @router.post("/refresh-all")
-def refresh_all(background_tasks: BackgroundTasks):
-    background_tasks.add_task(store_service.refresh_store, None)
-    return {"ok": True, "message": "Refreshing all stores in background"}
+def refresh_all():
+    count = store_service.refresh_store(None)
+    return {"ok": True, "refreshed": count}

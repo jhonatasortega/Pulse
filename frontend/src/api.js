@@ -6,22 +6,31 @@ async function request(path, options = {}) {
   const key  = auth.getKey()
   const user = auth.getUser()
   const pass = auth.getPass()
+  const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData
+
   const headers = {
-    'Content-Type': 'application/json',
+    ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
     ...(key  ? { 'X-Pulse-Key':  key  } : {}),
     ...(user ? { 'X-Pulse-User': user.username } : {}),
     ...(pass ? { 'X-Pulse-Pass': pass } : {}),
     ...options.headers,
   }
+
   const res = await fetch(`${BASE}${path}`, { ...options, headers })
+
   if (res.status === 401) {
-    auth.clear()
-    window.location.reload()
-    return
+    const err = await res.json().catch(() => ({ detail: 'Não autorizado' }))
+    const isAuthProbe = path.startsWith('/auth/login') || path.startsWith('/auth/verify') || options.skipAuthReload
+    if (!isAuthProbe) {
+      auth.clear()
+      window.location.reload()
+    }
+    throw new Error(err.detail || 'Não autorizado')
   }
+
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }))
-    throw new Error(err.detail || 'Request failed')
+    throw new Error(err.detail || 'Falha na requisição')
   }
   return res.json()
 }
@@ -29,21 +38,27 @@ async function request(path, options = {}) {
 export const api = {
   // Auth
   auth: {
-    status: () => request('/auth/status'),
-    verify: () => request('/auth/verify'),
-    setup: (key) => request('/auth/setup', { method: 'POST', body: JSON.stringify({ key }) }),
-    login: (username, password) => request('/auth/login', { method: 'POST', body: JSON.stringify({ username, password }) }),
-    setupUser: (username, password, display_name) => request('/auth/setup-user', { method: 'POST', body: JSON.stringify({ username, password, display_name }) }),
+    status: () => request('/auth/status', { skipAuthReload: true }),
+    verify: () => request('/auth/verify', { skipAuthReload: true }),
+    setup: (key) => request('/auth/setup', { method: 'POST', body: JSON.stringify({ key }), skipAuthReload: true }),
+    login: (username, password) =>
+      request('/auth/login', { method: 'POST', body: JSON.stringify({ username, password }), skipAuthReload: true }),
+    setupUser: (username, password, display_name) =>
+      request('/auth/setup-user', { method: 'POST', body: JSON.stringify({ username, password, display_name }), skipAuthReload: true }),
   },
 
-  // Users (admin only)
+  // Users
   users: {
     list: () => request('/users/'),
-    create: (username, password, role) => request('/users/', { method: 'POST', body: JSON.stringify({ username, password, role }) }),
-    update: (username, data) => request(`/users/${username}`, { method: 'PUT', body: JSON.stringify(data) }),
-    delete: (username) => request(`/users/${username}`, { method: 'DELETE' }),
+    create: (username, password, role, display_name = '') =>
+      request('/users/', { method: 'POST', body: JSON.stringify({ username, password, role, display_name }) }),
+    update: (username, data) => request(`/users/${encodeURIComponent(username)}`, { method: 'PUT', body: JSON.stringify(data) }),
+    delete: (username) => request(`/users/${encodeURIComponent(username)}`, { method: 'DELETE' }),
     changePassword: (username, current_password, new_password) =>
-      request(`/users/${username}/change-password`, { method: 'POST', body: JSON.stringify({ current_password, new_password }) }),
+      request(`/users/${encodeURIComponent(username)}/change-password`, {
+        method: 'POST',
+        body: JSON.stringify({ current_password, new_password }),
+      }),
     getPreferences: () => request('/users/me/preferences'),
     savePreferences: (prefs) => request('/users/me/preferences', { method: 'PUT', body: JSON.stringify(prefs) }),
   },
@@ -51,15 +66,15 @@ export const api = {
   // Containers
   containers: {
     list: (all = true) => request(`/containers/?all=${all}`),
-    get: (id) => request(`/containers/${id}`),
-    start: (id) => request(`/containers/${id}/start`, { method: 'POST' }),
-    stop: (id) => request(`/containers/${id}/stop`, { method: 'POST' }),
-    restart: (id) => request(`/containers/${id}/restart`, { method: 'POST' }),
-    remove: (id, force = false) => request(`/containers/${id}?force=${force}`, { method: 'DELETE' }),
-    logs: (id, tail = 100) => request(`/logs/${id}?tail=${tail}`),
-    config: (id) => request(`/containers/${id}/config`),
+    get: (id) => request(`/containers/${encodeURIComponent(id)}`),
+    start: (id) => request(`/containers/${encodeURIComponent(id)}/start`, { method: 'POST' }),
+    stop: (id) => request(`/containers/${encodeURIComponent(id)}/stop`, { method: 'POST' }),
+    restart: (id) => request(`/containers/${encodeURIComponent(id)}/restart`, { method: 'POST' }),
+    remove: (id, force = false) => request(`/containers/${encodeURIComponent(id)}?force=${force}`, { method: 'DELETE' }),
+    logs: (id, tail = 100) => request(`/logs/${encodeURIComponent(id)}?tail=${tail}`),
+    config: (id) => request(`/containers/${encodeURIComponent(id)}/config`),
     updateConfig: (id, env, restart_policy) =>
-      request(`/containers/${id}/config`, {
+      request(`/containers/${encodeURIComponent(id)}/config`, {
         method: 'PUT',
         body: JSON.stringify({ env, restart_policy }),
       }),
@@ -69,33 +84,33 @@ export const api = {
   stores: {
     list: () => request('/stores/'),
     add: (store) => request('/stores/', { method: 'POST', body: JSON.stringify(store) }),
-    remove: (id) => request(`/stores/${id}`, { method: 'DELETE' }),
-    toggle: (id, enabled) => request(`/stores/${id}/toggle`, { method: 'PUT', body: JSON.stringify({ enabled }) }),
-    refresh: (id) => request(`/stores/${id}/refresh`, { method: 'POST' }),
+    remove: (id) => request(`/stores/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+    toggle: (id, enabled) => request(`/stores/${encodeURIComponent(id)}/toggle`, { method: 'PUT', body: JSON.stringify({ enabled }) }),
+    refresh: (id) => request(`/stores/${encodeURIComponent(id)}/refresh`, { method: 'POST' }),
     refreshAll: () => request('/stores/refresh-all', { method: 'POST' }),
   },
 
   // Apps
   apps: {
     templates: () => request('/apps/templates'),
-    template: (id) => request(`/apps/templates/${id}`),
+    template: (id) => request(`/apps/templates/${encodeURIComponent(id)}`),
     installed: () => request('/apps/installed'),
     install: (id, env = {}) =>
-      request(`/apps/install/${id}`, {
+      request(`/apps/install/${encodeURIComponent(id)}`, {
         method: 'POST',
         body: JSON.stringify({ env_overrides: env }),
       }),
     uninstall: (id, removeData = false) =>
-      request(`/apps/uninstall/${id}?remove_data=${removeData}`, { method: 'DELETE' }),
-    start: (id) => request(`/apps/installed/${id}/start`, { method: 'POST' }),
-    stop: (id) => request(`/apps/installed/${id}/stop`, { method: 'POST' }),
-    restart: (id) => request(`/apps/installed/${id}/restart`, { method: 'POST' }),
-    update: (id) => request(`/apps/installed/${id}/update`, { method: 'POST' }),
+      request(`/apps/uninstall/${encodeURIComponent(id)}?remove_data=${removeData}`, { method: 'DELETE' }),
+    start: (id) => request(`/apps/installed/${encodeURIComponent(id)}/start`, { method: 'POST' }),
+    stop: (id) => request(`/apps/installed/${encodeURIComponent(id)}/stop`, { method: 'POST' }),
+    restart: (id) => request(`/apps/installed/${encodeURIComponent(id)}/restart`, { method: 'POST' }),
+    update: (id) => request(`/apps/installed/${encodeURIComponent(id)}/update`, { method: 'POST' }),
     refreshStore: () => request('/apps/store/refresh'),
-    reconfigure: (id, env) =>
-      request(`/apps/installed/${id}/reconfigure`, {
+    reconfigure: (id, env, restart_policy = null) =>
+      request(`/apps/installed/${encodeURIComponent(id)}/reconfigure`, {
         method: 'PUT',
-        body: JSON.stringify({ env }),
+        body: JSON.stringify({ env, restart_policy }),
       }),
     customInstall: (config) =>
       request('/apps/custom-install', {
@@ -107,7 +122,7 @@ export const api = {
   // Metrics
   metrics: {
     system: () => request('/metrics/system'),
-    container: (id) => request(`/metrics/container/${id}`),
+    container: (id) => request(`/metrics/container/${encodeURIComponent(id)}`),
   },
 
   // DNS
@@ -138,8 +153,8 @@ export const api = {
     info: () => request('/storage/'),
     disks: () => request('/storage/disks'),
     volumes: () => request('/storage/volumes'),
-    mount: (uuid, mountpoint, fstype) =>
-      request('/storage/mount', { method: 'POST', body: JSON.stringify({ uuid, mountpoint, fstype }) }),
+    mount: (uuid, mountpoint, fstype, device = '') =>
+      request('/storage/mount', { method: 'POST', body: JSON.stringify({ uuid: uuid || '', device: device || '', mountpoint, fstype }) }),
     unmount: (mountpoint) =>
       request(`/storage/unmount?mountpoint=${encodeURIComponent(mountpoint)}`, { method: 'POST' }),
   },
@@ -152,8 +167,16 @@ export const api = {
     delete: (path) => request(`/files/delete?path=${encodeURIComponent(path)}`, { method: 'DELETE' }),
     rename: (path, new_name) => request('/files/rename', { method: 'POST', body: JSON.stringify({ path, new_name }) }),
     read: (path) => request(`/files/read?path=${encodeURIComponent(path)}`),
-    writeText: (path, content) =>
-      request('/files/write', { method: 'PUT', body: JSON.stringify({ path, content }) }),
+    writeText: (path, content, overwrite = true) =>
+      request('/files/write', { method: 'PUT', body: JSON.stringify({ path, content, overwrite }) }),
+    upload: (path, file) => {
+      const formData = new FormData()
+      formData.append('file', file)
+      return request(`/files/upload?path=${encodeURIComponent(path)}`, {
+        method: 'POST',
+        body: formData,
+      })
+    },
     copy: (src, dest_dir) =>
       request('/files/copy', { method: 'POST', body: JSON.stringify({ src, dest_dir }) }),
     move: (src, dest_dir) =>
@@ -171,7 +194,6 @@ export const api = {
       return `/api/files/download?${params.toString()}`
     },
   },
-
 }
 
 // WebSocket helpers — inject auth as query params (headers not supported by browsers for WS)
@@ -189,14 +211,50 @@ function wsUrl(path) {
 }
 
 export function metricsSocket(onMessage) {
-  const ws = new WebSocket(wsUrl('/metrics/ws'))
-  ws.onmessage = (e) => onMessage(JSON.parse(e.data))
-  return ws
+  let ws = null
+  let closed = false
+  let timer = null
+
+  function connect() {
+    if (closed) return
+    ws = new WebSocket(wsUrl('/metrics/ws'))
+    ws.onmessage = (e) => {
+      try {
+        onMessage(JSON.parse(e.data))
+      } catch {}
+    }
+    ws.onclose = () => {
+      if (!closed) {
+        timer = setTimeout(connect, 3000)
+      }
+    }
+    ws.onerror = () => {
+      try { ws.close() } catch {}
+    }
+  }
+
+  connect()
+
+  return {
+    close() {
+      closed = true
+      if (timer) clearTimeout(timer)
+      if (ws) {
+        ws.onclose = null
+        ws.onerror = null
+        try { ws.close() } catch {}
+      }
+    },
+  }
 }
 
-export function logsSocket(containerId, onMessage) {
-  const ws = new WebSocket(wsUrl(`/logs/ws/${containerId}`))
+export function logsSocket(containerId, onMessage, onClose) {
+  const ws = new WebSocket(wsUrl(`/logs/ws/${encodeURIComponent(containerId)}`))
   ws.onmessage = (e) => onMessage(e.data)
+  if (onClose) {
+    ws.onclose = () => onClose()
+    ws.onerror = () => onClose()
+  }
   return ws
 }
 
@@ -205,5 +263,5 @@ export function terminalSocket() {
 }
 
 export function containerTerminalSocket(containerId) {
-  return new WebSocket(wsUrl(`/terminal/ws/${containerId}`))
+  return new WebSocket(wsUrl(`/terminal/ws/${encodeURIComponent(containerId)}`))
 }

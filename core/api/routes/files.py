@@ -1,4 +1,8 @@
+import ipaddress
 import os
+import re
+import subprocess
+from pathlib import Path
 from urllib.parse import quote
 from fastapi import APIRouter, HTTPException, UploadFile, File
 from fastapi.responses import FileResponse
@@ -20,6 +24,7 @@ class RenameRequest(BaseModel):
 class WriteTextRequest(BaseModel):
     path: str
     content: str
+    overwrite: bool = True
 
 
 class TransferRequest(BaseModel):
@@ -29,7 +34,7 @@ class TransferRequest(BaseModel):
 
 class HostsEntryRequest(BaseModel):
     hostname: str  # e.g. "plex.local"
-    ip: str        # e.g. "192.168.0.233"
+    ip: str        # e.g. "192.168.2.100"
 
 
 @router.get("/roots")
@@ -98,9 +103,25 @@ def read_file(path: str):
 @router.post("/upload")
 async def upload_file(path: str, file: UploadFile = File(...)):
     try:
-        content = await file.read()
-        target = os.path.join(path, file.filename)
-        return file_service.write_file(target, content)
+        safe_name = Path(file.filename or "").name.strip()
+        if not safe_name or safe_name in (".", ".."):
+            raise HTTPException(400, "Invalid filename")
+        dest_dir = file_service._safe_path(path)
+        if not dest_dir.is_dir():
+            raise HTTPException(400, f"'{path}' is not a directory")
+        target = file_service._safe_path(str(dest_dir / safe_name), follow_final_symlink=False)
+
+        total_bytes = 0
+        with open(target, "wb") as out:
+            while True:
+                chunk = await file.read(64 * 1024)
+                if not chunk:
+                    break
+                out.write(chunk)
+                total_bytes += len(chunk)
+        return {"written": str(target), "size": total_bytes}
+    except HTTPException:
+        raise
     except PermissionError as e:
         raise HTTPException(403, str(e))
     except Exception as e:
@@ -110,9 +131,11 @@ async def upload_file(path: str, file: UploadFile = File(...)):
 @router.put("/write")
 def write_text(req: WriteTextRequest):
     try:
-        return file_service.write_file(req.path, req.content.encode("utf-8"))
+        return file_service.write_file(req.path, req.content.encode("utf-8"), overwrite=req.overwrite)
     except PermissionError as e:
         raise HTTPException(403, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
     except Exception as e:
         raise HTTPException(500, str(e))
 
@@ -144,15 +167,47 @@ def move_path(req: TransferRequest):
 @router.post("/hosts-entry")
 def apply_hosts_entry(req: HostsEntryRequest):
     """Write or update an entry in the Pi's /etc/hosts via the /host mount."""
+    hostname = (req.hostname or "").strip().lower()
+    ip_str = (req.ip or "").strip()
+
+    try:
+        ipaddress.ip_address(ip_str)
+    except ValueError:
+        raise HTTPException(400, f"IP inválido: '{ip_str}' (informe um endereço IPv4/IPv6 como 192.168.2.100)")
+
+    if not re.match(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$", hostname):
+        raise HTTPException(400, f"Hostname inválido: '{hostname}'")
+
     hosts_path = "/host/etc/hosts"
     try:
-        with open(hosts_path, "r") as f:
+        with open(hosts_path, "r", encoding="utf-8") as f:
             lines = f.readlines()
-        # Remove any existing line with this hostname
-        lines = [l for l in lines if req.hostname not in l.split()]
-        lines.append(f"{req.ip}  {req.hostname}\n")
-        with open(hosts_path, "w") as f:
-            f.writelines(lines)
+
+        filtered = []
+        for l in lines:
+            stripped = l.strip()
+            if stripped and not stripped.startswith("#") and hostname in stripped.split()[1:]:
+                continue
+            filtered.append(l)
+
+        if filtered and not filtered[-1].endswith("\n"):
+            filtered[-1] += "\n"
+        filtered.append(f"{ip_str}  {hostname}\n")
+
+        with open(hosts_path, "w", encoding="utf-8") as f:
+            f.writelines(filtered)
+
+        # Reload dnsmasq if active on host so LAN resolves immediately
+        try:
+            subprocess.run(
+                ["nsenter", "-t", "1", "-m", "-u", "-i", "-n", "-p", "--",
+                 "sh", "-c", "systemctl reload dnsmasq 2>/dev/null || pkill -HUP dnsmasq 2>/dev/null || true"],
+                timeout=5,
+                capture_output=True,
+            )
+        except Exception:
+            pass
+
         return {"ok": True}
     except PermissionError:
         raise HTTPException(403, "Sem permissão para editar /etc/hosts")
@@ -166,9 +221,11 @@ def download_file(path: str):
         p = file_service._safe_path(path)
         if not p.is_file():
             raise HTTPException(404, "Not a file")
-        encoded_name = quote(p.name, safe='')
-        headers = {'Content-Disposition': f"attachment; filename*=UTF-8''{encoded_name}"}
-        return FileResponse(str(p), headers=headers, media_type='application/octet-stream')
+        encoded_name = quote(p.name, safe="")
+        headers = {"Content-Disposition": f"attachment; filename*=UTF-8''{encoded_name}"}
+        return FileResponse(str(p), headers=headers, media_type="application/octet-stream")
+    except HTTPException:
+        raise
     except PermissionError as e:
         raise HTTPException(403, str(e))
     except Exception as e:

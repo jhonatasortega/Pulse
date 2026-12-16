@@ -1,3 +1,4 @@
+import docker
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from typing import Optional
@@ -32,6 +33,10 @@ def get_container(name_or_id: str):
 def start_container(name_or_id: str):
     try:
         return docker_service.start_container(name_or_id)
+    except docker.errors.NotFound as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
     except Exception as e:
         raise HTTPException(500, str(e))
 
@@ -40,6 +45,10 @@ def start_container(name_or_id: str):
 def stop_container(name_or_id: str):
     try:
         return docker_service.stop_container(name_or_id)
+    except docker.errors.NotFound as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
     except Exception as e:
         raise HTTPException(500, str(e))
 
@@ -48,6 +57,10 @@ def stop_container(name_or_id: str):
 def restart_container(name_or_id: str):
     try:
         return docker_service.restart_container(name_or_id)
+    except docker.errors.NotFound as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
     except Exception as e:
         raise HTTPException(500, str(e))
 
@@ -56,6 +69,10 @@ def restart_container(name_or_id: str):
 def remove_container(name_or_id: str, force: bool = False):
     try:
         return docker_service.remove_container(name_or_id, force=force)
+    except docker.errors.NotFound as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
     except Exception as e:
         raise HTTPException(500, str(e))
 
@@ -72,5 +89,9 @@ def get_container_config(name_or_id: str):
 def update_container_config(name_or_id: str, req: RecreateRequest):
     try:
         return docker_service.recreate_container(name_or_id, req.env, req.restart_policy)
+    except docker.errors.NotFound as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
     except Exception as e:
         raise HTTPException(500, str(e))

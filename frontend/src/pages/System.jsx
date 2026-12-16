@@ -13,10 +13,11 @@ export default function System() {
   const [images, setImages] = useState([])
   const [networks, setNetworks] = useState([])
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
   const [tab, setTab] = useState('info')
 
   async function load() {
-    setLoading(true)
+    setLoading(true); setError('')
     try {
       const [i, img, net] = await Promise.all([
         api.system.info(),
@@ -27,7 +28,7 @@ export default function System() {
       setImages(img)
       setNetworks(net)
     } catch (e) {
-      console.error(e)
+      setError(e.message || 'Erro ao carregar informações do sistema')
     } finally {
       setLoading(false)
     }
@@ -71,10 +72,17 @@ export default function System() {
 
       {loading ? (
         <div className="text-center text-[#64748b] py-12">Carregando...</div>
+      ) : error ? (
+        <div className="bg-red-500/10 border border-red-500/20 rounded-xl p-6 text-center space-y-3">
+          <p className="text-sm text-red-400">{error}</p>
+          <button onClick={load} className="px-4 py-2 bg-[#2a2d3e] text-white rounded-lg text-xs hover:bg-[#3a3d4e]">
+            Tentar novamente
+          </button>
+        </div>
       ) : (
         <>
           {tab === 'info' && info && (
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="bg-[#1a1d27] border border-[#2a2d3e] rounded-xl p-5">
                 <h3 className="text-xs text-[#94a3b8] font-medium uppercase tracking-wider mb-4">Docker</h3>
                 <div className="space-y-2">

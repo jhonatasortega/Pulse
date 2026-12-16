@@ -1,22 +1,26 @@
 #!/bin/bash
+set -euo pipefail
 # Deploy Pulse to a remote server
 # Usage: ./deploy.sh user@host [remote_dir]
 
-if [ -z "$1" ]; then
+if [ -z "${1:-}" ]; then
   echo "Usage: ./deploy.sh user@host [remote_dir]"
-  echo "Example: ./deploy.sh pi@192.168.0.100 /home/pi/pulse"
+  echo "Example: ./deploy.sh jortega@192.168.2.100 /home/jortega/pulse"
   exit 1
 fi
 
 TARGET="$1"
-REMOTE_DIR="${2:-"/opt/pulse"}"
+REMOTE_DIR="${2:-/opt/pulse}"
 
-echo "==> Deploying Pulse to $TARGET:$REMOTE_DIR"
+if command -v npm >/dev/null 2>&1; then
+  echo "==> Building frontend locally for fast ARM deploy..."
+  (cd frontend && (test -d node_modules || npm ci --no-audit --no-fund) && npm run build)
+fi
 
-# Create remote directory
-ssh "$TARGET" "mkdir -p $REMOTE_DIR"
+echo "==> Deploying Pulse to ${TARGET}:${REMOTE_DIR}"
 
-# Sync project (exclude node_modules, cache, data)
+ssh "$TARGET" "mkdir -p '$REMOTE_DIR'"
+
 rsync -avz --progress \
   --exclude 'node_modules' \
   --exclude '.vite' \
@@ -24,11 +28,11 @@ rsync -avz --progress \
   --exclude '*.pyc' \
   --exclude 'data/' \
   --exclude '.git' \
-  . "$TARGET:$REMOTE_DIR/"
+  . "${TARGET}:${REMOTE_DIR}/"
 
-echo "==> Starting containers..."
-ssh "$TARGET" "cd $REMOTE_DIR && docker compose pull --quiet 2>/dev/null; docker compose up -d --build"
+echo "==> Building and starting containers..."
+ssh "$TARGET" "cd '$REMOTE_DIR' && docker compose up -d --build --remove-orphans"
 
 echo ""
 echo "Pulse deployed to $TARGET"
-echo "  Access: http://$(echo $TARGET | cut -d@ -f2):3000"
+echo "  Access: http://$(echo "$TARGET" | cut -d@ -f2):3000"

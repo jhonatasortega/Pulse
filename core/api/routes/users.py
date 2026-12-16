@@ -11,6 +11,7 @@ class CreateUserRequest(BaseModel):
     username: str
     password: str
     role: str = "viewer"
+    display_name: str = ""
 
 
 class UpdateUserRequest(BaseModel):
@@ -26,7 +27,7 @@ def list_users(_=Depends(require_admin)):
 @router.post("/")
 def create_user(req: CreateUserRequest, _=Depends(require_admin)):
     try:
-        return user_service.create_user(req.username, req.password, req.role)
+        return user_service.create_user(req.username, req.password, req.role, req.display_name)
     except ValueError as e:
         raise HTTPException(400, str(e))
 
@@ -49,16 +50,23 @@ def delete_user(username: str, _=Depends(require_admin)):
 
 
 class PreferencesRequest(BaseModel):
-    display_name: str = ""
-    wallpaper_url: str = ""
-    wallpaper_preset: str = ""
-    dash_hidden: list[str] = []
-    dash_view: str = "grouped"
+    display_name: Optional[str] = None
+    wallpaper_url: Optional[str] = None
+    wallpaper_preset: Optional[str] = None
+    dash_hidden: Optional[list[str]] = None
+    dash_view: Optional[str] = None
+
+
+def _caller_username(request: Request) -> str:
+    state_user = getattr(request.state, "user", None)
+    if state_user and state_user.get("username"):
+        return state_user["username"]
+    return request.headers.get("x-pulse-user") or request.query_params.get("user", "")
 
 
 @router.get("/me/preferences")
 def get_my_preferences(request: Request, _=Depends(verify_key)):
-    username = request.headers.get("x-pulse-user") or request.query_params.get("user", "")
+    username = _caller_username(request)
     if not username:
         return {}
     try:
@@ -69,12 +77,13 @@ def get_my_preferences(request: Request, _=Depends(verify_key)):
 
 @router.put("/me/preferences")
 def save_my_preferences(req: PreferencesRequest, request: Request, _=Depends(verify_key)):
-    username = request.headers.get("x-pulse-user") or request.query_params.get("user", "")
+    username = _caller_username(request)
     if not username:
         return {}
+    payload = req.model_dump(exclude_none=True)
     try:
-        return user_service.save_preferences(username, req.dict())
-    except Exception:
+        return user_service.save_preferences(username, payload)
+    except ValueError:
         return {}
 
 
@@ -86,7 +95,7 @@ class ChangePasswordRequest(BaseModel):
 @router.post("/{username}/change-password")
 def change_password(username: str, req: ChangePasswordRequest, request: Request, _=Depends(verify_key)):
     """Any authenticated user can change their own password."""
-    caller = request.headers.get("x-pulse-user") or request.query_params.get("user", "")
+    caller = _caller_username(request)
     if caller != username:
         raise HTTPException(403, "You can only change your own password")
     user = user_service.verify_password(username, req.current_password)

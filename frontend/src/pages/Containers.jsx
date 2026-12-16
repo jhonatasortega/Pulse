@@ -1,12 +1,14 @@
 import { useEffect, useState, useRef } from 'react'
 import { useLocation } from 'react-router-dom'
 import { api, logsSocket, containerTerminalSocket } from '../api'
+import { bust } from '../cache'
+import { auth } from '../auth'
 import { Terminal as XTerm } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
 import {
   Play, Square, RotateCw, Trash2, FileText, RefreshCw, X,
-  ChevronDown, ChevronRight, Settings, Layers, TerminalSquare, Globe, Copy, Check,
+  ChevronDown, ChevronRight, Settings, Layers, TerminalSquare, Globe, Copy, Check, Loader2, AlertCircle,
 } from 'lucide-react'
 
 // ─── DNS setup wizard ─────────────────────────────────────────────────────────
@@ -145,6 +147,8 @@ function StatusBadge({ status }) {
 }
 
 function GroupBadge({ status, count }) {
+  if (status === 'installing') return <span className="text-xs text-indigo-400 flex items-center gap-1"><Loader2 size={11} className="animate-spin" /> instalando...</span>
+  if (status === 'error') return <span className="text-xs text-red-400 flex items-center gap-1"><AlertCircle size={11} /> erro na instalação</span>
   if (status === 'running') return <span className="text-xs text-green-400">{count} rodando</span>
   if (status === 'partial') return <span className="text-xs text-yellow-400">parcial</span>
   return <span className="text-xs text-[#64748b]">parado</span>
@@ -152,16 +156,29 @@ function GroupBadge({ status, count }) {
 
 // ─── Logs tab ──────────────────────────────────────────────────────────────────
 function LogsTab({ container }) {
-  const [logs, setLogs]     = useState('')
+  const [logs, setLogs]           = useState('')
   const [streaming, setStreaming] = useState(false)
   const wsRef  = useRef(null)
   const preRef = useRef(null)
 
   useEffect(() => {
+    let cancelled = false
+    wsRef.current?.close()
+    wsRef.current = null
+    setStreaming(false)
+    setLogs('')
     api.containers.logs(container.id, 200)
-      .then(r => setLogs(r.logs))
-      .catch(e => setLogs(`Error: ${e.message}`))
-    return () => wsRef.current?.close()
+      .then(r => { if (!cancelled) setLogs(r.logs) })
+      .catch(e => { if (!cancelled) setLogs(`Erro: ${e.message}`) })
+    return () => {
+      cancelled = true
+      if (wsRef.current) {
+        wsRef.current.onclose = null
+        wsRef.current.onerror = null
+        wsRef.current.close()
+        wsRef.current = null
+      }
+    }
   }, [container.id])
 
   useEffect(() => {
@@ -170,12 +187,23 @@ function LogsTab({ container }) {
 
   function toggleStream() {
     if (streaming) {
-      wsRef.current?.close()
-      wsRef.current = null
+      if (wsRef.current) {
+        wsRef.current.onclose = null
+        wsRef.current.onerror = null
+        wsRef.current.close()
+        wsRef.current = null
+      }
       setStreaming(false)
     } else {
       setLogs('')
-      const ws = logsSocket(container.id, line => setLogs(p => p + line))
+      const ws = logsSocket(
+        container.id,
+        line => setLogs(p => p + line),
+        () => {
+          wsRef.current = null
+          setStreaming(false)
+        }
+      )
       wsRef.current = ws
       setStreaming(true)
     }
@@ -192,7 +220,7 @@ function LogsTab({ container }) {
       </div>
       <pre ref={preRef}
         className="flex-1 overflow-auto p-4 text-xs text-[#94a3b8] font-mono leading-relaxed whitespace-pre-wrap">
-        {logs || 'Carregando...'}
+        {logs || 'Sem logs disponíveis.'}
       </pre>
     </div>
   )
@@ -200,17 +228,25 @@ function LogsTab({ container }) {
 
 // ─── Config tab ────────────────────────────────────────────────────────────────
 function ConfigTab({ container, onSaved }) {
-  const [config, setConfig]   = useState(null)
-  const [envRows, setEnvRows] = useState([])
-  const [restart, setRestart] = useState('unless-stopped')
-  const [saving, setSaving]   = useState(false)
+  const [config, setConfig]     = useState(null)
+  const [loadErr, setLoadErr]   = useState('')
+  const [envRows, setEnvRows]   = useState([])
+  const [restart, setRestart]   = useState('unless-stopped')
+  const [saving, setSaving]     = useState(false)
+  const isCore = container.labels?.['pulse.core'] === 'true' || container.name === 'pulse_backend'
 
   useEffect(() => {
-    api.containers.config(container.id).then(cfg => {
-      setConfig(cfg)
-      setEnvRows(Object.entries(cfg.env).map(([k, v]) => ({ k, v })))
-      setRestart(cfg.restart_policy)
-    }).catch(e => alert(e.message))
+    let cancelled = false
+    setConfig(null); setLoadErr('')
+    api.containers.config(container.id)
+      .then(cfg => {
+        if (cancelled) return
+        setConfig(cfg)
+        setEnvRows(Object.entries(cfg.env || {}).map(([k, v]) => ({ k, v })))
+        setRestart(cfg.restart_policy || 'unless-stopped')
+      })
+      .catch(e => { if (!cancelled) setLoadErr(e.message) })
+    return () => { cancelled = true }
   }, [container.id])
 
   function setRow(i, field, val) {
@@ -223,6 +259,8 @@ function ConfigTab({ container, onSaved }) {
       const env = {}
       envRows.forEach(({ k, v }) => { if (k.trim()) env[k.trim()] = v })
       await api.containers.updateConfig(container.id, env, restart)
+      bust('dash_groups', 'store_installed')
+      window.dispatchEvent(new Event('pulse-apps-changed'))
       onSaved()
     } catch (e) {
       alert(e.message)
@@ -231,22 +269,21 @@ function ConfigTab({ container, onSaved }) {
     }
   }
 
+  if (loadErr) return <div className="p-8 text-center text-red-400 text-sm">{loadErr}</div>
   if (!config) return <div className="p-8 text-center text-[#64748b] text-sm">Carregando...</div>
 
   return (
     <div className="flex flex-col h-full">
       <div className="flex-1 overflow-auto p-5 space-y-5">
-        {/* Image */}
         <div>
           <label className="text-xs text-[#64748b] uppercase tracking-wider font-medium block mb-1">Imagem</label>
           <p className="text-xs text-[#94a3b8] font-mono bg-[#0f1117] border border-[#2a2d3e] rounded-lg px-3 py-2">{config.image}</p>
         </div>
 
-        {/* Restart policy */}
         <div>
           <label className="text-xs text-[#64748b] uppercase tracking-wider font-medium block mb-2">Restart Policy</label>
-          <select value={restart} onChange={e => setRestart(e.target.value)}
-            className="w-full bg-[#0f1117] border border-[#2a2d3e] text-white text-sm rounded-lg px-3 py-2">
+          <select value={restart} onChange={e => setRestart(e.target.value)} disabled={isCore}
+            className="w-full bg-[#0f1117] border border-[#2a2d3e] text-white text-sm rounded-lg px-3 py-2 disabled:opacity-50">
             <option value="no">no</option>
             <option value="always">always</option>
             <option value="unless-stopped">unless-stopped</option>
@@ -254,43 +291,44 @@ function ConfigTab({ container, onSaved }) {
           </select>
         </div>
 
-        {/* Env vars */}
         <div>
           <div className="flex items-center justify-between mb-2">
             <label className="text-xs text-[#64748b] uppercase tracking-wider font-medium">Variáveis de Ambiente</label>
-            <button onClick={() => setEnvRows(r => [...r, { k: '', v: '' }])}
-              className="text-xs text-indigo-400 hover:text-indigo-300">+ Adicionar</button>
+            {!isCore && (
+              <button onClick={() => setEnvRows(r => [...r, { k: '', v: '' }])}
+                className="text-xs text-indigo-400 hover:text-indigo-300">+ Adicionar</button>
+            )}
           </div>
           <div className="space-y-2">
             {envRows.map((row, i) => (
               <div key={i} className="flex gap-2">
-                <input value={row.k} onChange={e => setRow(i, 'k', e.target.value)}
+                <input value={row.k} onChange={e => setRow(i, 'k', e.target.value)} readOnly={isCore}
                   placeholder="VARIAVEL"
                   className="flex-1 bg-[#0f1117] border border-[#2a2d3e] text-white text-xs rounded-lg px-3 py-2 font-mono" />
-                <input value={row.v} onChange={e => setRow(i, 'v', e.target.value)}
+                <input value={row.v} onChange={e => setRow(i, 'v', e.target.value)} readOnly={isCore}
                   placeholder="valor"
                   className="flex-1 bg-[#0f1117] border border-[#2a2d3e] text-white text-xs rounded-lg px-3 py-2 font-mono" />
-                <button onClick={() => setEnvRows(r => r.filter((_, idx) => idx !== i))}
-                  className="text-[#64748b] hover:text-red-400 px-1"><X size={14} /></button>
+                {!isCore && (
+                  <button onClick={() => setEnvRows(r => r.filter((_, idx) => idx !== i))}
+                    className="text-[#64748b] hover:text-red-400 px-1"><X size={14} /></button>
+                )}
               </div>
             ))}
             {envRows.length === 0 && <p className="text-xs text-[#475569]">Nenhuma variável configurada.</p>}
           </div>
         </div>
 
-        {/* Volumes */}
         {config.binds.length > 0 && (
           <div>
             <label className="text-xs text-[#64748b] uppercase tracking-wider font-medium block mb-2">Volumes</label>
             <div className="space-y-1">
               {config.binds.map((b, i) => (
-                <p key={i} className="text-xs text-[#94a3b8] font-mono bg-[#0f1117] border border-[#2a2d3e] rounded px-3 py-1.5">{b}</p>
+                <p key={i} className="text-xs text-[#94a3b8] font-mono bg-[#0f1117] border border-[#2a2d3e] rounded px-3 py-1.5 break-all">{b}</p>
               ))}
             </div>
           </div>
         )}
 
-        {/* Ports */}
         {Object.keys(config.ports).length > 0 && (
           <div>
             <label className="text-xs text-[#64748b] uppercase tracking-wider font-medium block mb-2">Portas</label>
@@ -302,12 +340,14 @@ function ConfigTab({ container, onSaved }) {
           </div>
         )}
       </div>
-      <div className="px-5 py-4 border-t border-[#2a2d3e] flex justify-end gap-3 flex-shrink-0">
-        <button onClick={save} disabled={saving}
-          className="px-4 py-2 text-sm bg-[#6366f1] text-white rounded-lg hover:bg-[#4f46e5] disabled:opacity-50">
-          {saving ? 'Salvando...' : 'Salvar e Recriar'}
-        </button>
-      </div>
+      {!isCore && auth.isAdmin() && (
+        <div className="px-5 py-4 border-t border-[#2a2d3e] flex justify-end gap-3 flex-shrink-0">
+          <button onClick={save} disabled={saving}
+            className="px-4 py-2 text-sm bg-[#6366f1] text-white rounded-lg hover:bg-[#4f46e5] disabled:opacity-50">
+            {saving ? 'Salvando...' : 'Salvar e Recriar'}
+          </button>
+        </div>
+      )}
     </div>
   )
 }
@@ -315,11 +355,10 @@ function ConfigTab({ container, onSaved }) {
 // ─── Terminal tab ──────────────────────────────────────────────────────────────
 function TerminalTab({ container }) {
   const divRef = useRef(null)
-  const xtermRef = useRef(null)
-  const wsRef = useRef(null)
 
   useEffect(() => {
     if (!divRef.current) return
+    let disposed = false
 
     const term = new XTerm({
       theme: { background: '#0f1117', foreground: '#e2e8f0', cursor: '#6366f1', selectionBackground: '#6366f133' },
@@ -330,34 +369,48 @@ function TerminalTab({ container }) {
     const fit = new FitAddon()
     term.loadAddon(fit)
     term.open(divRef.current)
-    fit.fit()
-    xtermRef.current = term
+    try { fit.fit() } catch {}
 
     const ws = containerTerminalSocket(container.id)
-    wsRef.current = ws
-
     ws.binaryType = 'arraybuffer'
+
+    function sendResize() {
+      if (ws.readyState === WebSocket.OPEN && term.cols > 0 && term.rows > 0) {
+        ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }))
+      }
+    }
+
     ws.onopen = () => {
-      ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }))
+      if (disposed) return
+      try { fit.fit() } catch {}
+      sendResize()
+      term.focus()
     }
     ws.onmessage = e => {
+      if (disposed) return
       if (e.data instanceof ArrayBuffer) term.write(new Uint8Array(e.data))
       else term.write(e.data)
     }
-    ws.onclose = () => term.write('\r\n\x1b[33m[Terminal] Conexão encerrada.\x1b[0m\r\n')
+    ws.onclose = () => {
+      if (!disposed) term.write('\r\n\x1b[33m[Terminal] Conexão encerrada.\x1b[0m\r\n')
+    }
 
-    term.onData(data => { if (ws.readyState === 1) ws.send(new TextEncoder().encode(data)) })
-    term.onBinary(data => { if (ws.readyState === 1) ws.send(new Uint8Array([...data].map(c => c.charCodeAt(0)))) })
+    term.onData(data => { if (ws.readyState === WebSocket.OPEN) ws.send(new TextEncoder().encode(data)) })
+    term.onBinary(data => { if (ws.readyState === WebSocket.OPEN) ws.send(new Uint8Array([...data].map(c => c.charCodeAt(0)))) })
 
     const obs = new ResizeObserver(() => {
-      try { fit.fit(); ws.readyState === 1 && ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows })) }
-      catch {}
+      if (disposed) return
+      try { fit.fit(); sendResize() } catch {}
     })
     obs.observe(divRef.current)
 
     return () => {
+      disposed = true
       obs.disconnect()
-      ws.close()
+      ws.onclose = null
+      ws.onerror = null
+      ws.onmessage = null
+      try { ws.close() } catch {}
       term.dispose()
     }
   }, [container.id])
@@ -367,38 +420,48 @@ function TerminalTab({ container }) {
       <div className="px-4 py-2 border-b border-[#2a2d3e] flex-shrink-0">
         <span className="text-xs text-[#64748b]">docker exec → {container.name}</span>
       </div>
-      <div ref={divRef} className="flex-1 p-2" />
+      <div ref={divRef} className="flex-1 p-2 overflow-hidden" />
     </div>
   )
 }
 
 // ─── Local domain tab ──────────────────────────────────────────────────────────
 function LocalDomainTab({ container }) {
-  const [subdomain, setSubdomain] = useState(
-    container.name.replace(/^pulse_/, '').replace(/[^a-z0-9]/g, '-').toLowerCase()
-  )
+  const deriveSlug = (name) => name.replace(/^pulse_/, '').replace(/[^a-z0-9]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '').toLowerCase()
+  const [subdomain, setSubdomain] = useState(() => deriveSlug(container.name))
+  const defaultIp = /^\d+\.\d+\.\d+\.\d+$/.test(location.hostname) ? location.hostname : ''
+  const [ip, setIp] = useState(defaultIp)
   const [copied, setCopied] = useState(false)
   const [applying, setApplying] = useState(false)
-  const [applyStatus, setApplyStatus] = useState(null) // 'ok' | 'error'
+  const [applyStatus, setApplyStatus] = useState(null)
   const [applyMsg, setApplyMsg] = useState('')
   const [dnsModal, setDnsModal] = useState(false)
-  const host = location.hostname
+
+  useEffect(() => {
+    setSubdomain(deriveSlug(container.name))
+    setApplyStatus(null)
+  }, [container.id, container.name])
 
   const ports = Object.values(container.ports || {}).flat().filter(Boolean)
   const hostname = `${subdomain}.local`
-  const hostsEntry = `${host}  ${hostname}`
+  const hostsEntry = `${ip || '<IP-DO-PI>'}  ${hostname}`
 
   function copy() {
-    navigator.clipboard.writeText(hostsEntry)
+    navigator.clipboard?.writeText(hostsEntry)
     setCopied(true)
     setTimeout(() => setCopied(false), 2000)
   }
 
   async function applyOnPi() {
+    if (!ip.trim()) {
+      setApplyStatus('error')
+      setApplyMsg('Informe o endereço IP do servidor Pi.')
+      return
+    }
     setApplying(true)
     setApplyStatus(null)
     try {
-      await api.files.applyHostsEntry(hostname, host)
+      await api.files.applyHostsEntry(hostname, ip.trim())
       setApplyStatus('ok')
       setApplyMsg(`${hostsEntry} adicionado ao /etc/hosts do Pi`)
     } catch (e) {
@@ -420,6 +483,19 @@ function LocalDomainTab({ container }) {
         </div>
       </div>
 
+      <div>
+        <label className="text-xs text-[#64748b] block mb-1">IP do Servidor (LAN)</label>
+        <div className="flex gap-2">
+          <input value={ip} onChange={e => setIp(e.target.value)} placeholder="192.168.2.100"
+            className="flex-1 bg-[#0f1117] border border-[#2a2d3e] text-white text-sm rounded-lg px-3 py-2 font-mono" />
+          <button onClick={copy} title="Copiar entrada /etc/hosts"
+            className="px-3 py-2 bg-[#2a2d3e] text-[#94a3b8] hover:text-white rounded-lg text-xs flex items-center gap-1.5">
+            {copied ? <Check size={13} className="text-green-400" /> : <Copy size={13} />}
+            {copied ? 'Copiado' : 'Copiar'}
+          </button>
+        </div>
+      </div>
+
       {ports.length > 0 && (
         <div>
           <p className="text-xs text-[#64748b] mb-2">URLs resultantes</p>
@@ -433,13 +509,12 @@ function LocalDomainTab({ container }) {
         </div>
       )}
 
-      {/* Aplicar no Pi (container-to-container) */}
       <div className="border border-[#2a2d3e] rounded-xl p-4 space-y-3">
         <div>
           <p className="text-sm font-medium text-white">Aplicar no Pi</p>
-          <p className="text-xs text-[#64748b] mt-0.5">Adiciona ao <code className="text-indigo-400">/etc/hosts</code> do servidor — útil para containers se comunicarem pelo nome</p>
+          <p className="text-xs text-[#64748b] mt-0.5">Adiciona ao <code className="text-indigo-400">/etc/hosts</code> do servidor — útil para containers e DNS local</p>
         </div>
-        <button onClick={applyOnPi} disabled={applying || !subdomain}
+        <button onClick={applyOnPi} disabled={applying || !subdomain || !ip.trim()}
           className="w-full py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-sm rounded-lg disabled:opacity-40 transition-colors">
           {applying ? 'Aplicando...' : `Aplicar ${hostname} no Pi`}
         </button>
@@ -447,7 +522,6 @@ function LocalDomainTab({ container }) {
         {applyStatus === 'error' && <p className="text-xs text-red-400">{applyMsg}</p>}
       </div>
 
-      {/* DNS wizard */}
       <button onClick={() => setDnsModal(true)}
         className="w-full py-2.5 border border-dashed border-[#2a2d3e] text-[#64748b] hover:text-white hover:border-indigo-400/40 text-xs rounded-xl transition-colors">
         Configurar DNS da rede (.local para todos os dispositivos) →
@@ -461,11 +535,19 @@ function LocalDomainTab({ container }) {
 // ─── Container drawer ──────────────────────────────────────────────────────────
 function ContainerDrawer({ container, onClose, onSaved }) {
   const [tab, setTab] = useState('logs')
+  const isAdmin = auth.isAdmin()
+  const canExec = isAdmin && container.status === 'running'
+
   const tabs = [
     { id: 'logs',     label: 'Logs',     icon: FileText },
     { id: 'config',   label: 'Config',   icon: Settings },
+    ...(canExec ? [{ id: 'terminal', label: 'Terminal', icon: TerminalSquare }] : []),
     { id: 'domain',   label: 'Domínio',  icon: Globe },
   ]
+
+  useEffect(() => {
+    if (tab === 'terminal' && !canExec) setTab('logs')
+  }, [canExec, tab])
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end" onClick={onClose}>
@@ -473,7 +555,6 @@ function ContainerDrawer({ container, onClose, onSaved }) {
         className="w-full max-w-2xl h-full bg-[#13151f] border-l border-[#2a2d3e] flex flex-col shadow-2xl"
         onClick={e => e.stopPropagation()}
       >
-        {/* Header */}
         <div className="px-5 py-4 border-b border-[#2a2d3e] flex items-start justify-between flex-shrink-0">
           <div>
             <h2 className="text-sm font-semibold text-white">{container.name}</h2>
@@ -482,7 +563,6 @@ function ContainerDrawer({ container, onClose, onSaved }) {
           <button onClick={onClose} className="text-[#64748b] hover:text-white mt-0.5"><X size={18} /></button>
         </div>
 
-        {/* Tabs */}
         <div className="flex border-b border-[#2a2d3e] flex-shrink-0">
           {tabs.map(t => (
             <button key={t.id} onClick={() => setTab(t.id)}
@@ -497,10 +577,10 @@ function ContainerDrawer({ container, onClose, onSaved }) {
           ))}
         </div>
 
-        {/* Tab content */}
         <div className="flex-1 overflow-hidden flex flex-col min-h-0">
           {tab === 'logs'     && <LogsTab container={container} />}
           {tab === 'config'   && <ConfigTab container={container} onSaved={onSaved} />}
+          {tab === 'terminal' && canExec && <TerminalTab container={container} />}
           {tab === 'domain'   && <div className="flex-1 overflow-y-auto"><LocalDomainTab container={container} /></div>}
         </div>
       </div>
@@ -509,34 +589,66 @@ function ContainerDrawer({ container, onClose, onSaved }) {
 }
 
 // ─── Group row ─────────────────────────────────────────────────────────────────
-function GroupRow({ group, onOpenDrawer, onContainerAction, busy, autoExpand }) {
-  const [expanded, setExpanded] = useState(autoExpand)
+function GroupRow({ group, onOpenDrawer, onContainerAction, onReload, busy, autoExpand }) {
+  const [expanded, setExpanded] = useState(Boolean(autoExpand))
   const [groupBusy, setGroupBusy] = useState(false)
+
+  useEffect(() => {
+    if (autoExpand) setExpanded(true)
+  }, [autoExpand])
 
   async function doGroupAction(fn) {
     setGroupBusy(true)
-    try { await fn() } catch (e) { alert(e.message) }
-    finally { setGroupBusy(false) }
+    try {
+      await fn()
+      bust('dash_groups', 'store_installed')
+      window.dispatchEvent(new Event('pulse-apps-changed'))
+      await onReload()
+    } catch (e) {
+      alert(e.message)
+    } finally {
+      setGroupBusy(false)
+    }
+  }
+
+  async function dismissPending() {
+    if (!group.app_id) return
+    setGroupBusy(true)
+    try {
+      await api.apps.uninstall(group.app_id, false)
+      bust('dash_groups', 'store_installed')
+      window.dispatchEvent(new Event('pulse-apps-changed'))
+      await onReload()
+    } catch (e) {
+      alert(e.message)
+    } finally {
+      setGroupBusy(false)
+    }
   }
 
   const runningCount = group.containers.filter(c => c.status === 'running').length
   const dotColor = group.status === 'running'
     ? 'bg-green-400 shadow-[0_0_6px_rgba(74,222,128,0.6)]'
-    : group.status === 'partial' ? 'bg-yellow-400' : 'bg-[#475569]'
+    : group.status === 'partial' ? 'bg-yellow-400'
+    : group.status === 'installing' ? 'bg-indigo-400 animate-pulse'
+    : group.status === 'error' ? 'bg-red-400' : 'bg-[#475569]'
 
   return (
     <>
-      <tr className="hover:bg-[#2a2d3e]/30 cursor-pointer transition-colors" onClick={() => setExpanded(e => !e)}>
+      <tr className="hover:bg-[#2a2d3e]/30 cursor-pointer transition-colors" onClick={() => !group.is_pending && setExpanded(e => !e)}>
         <td className="px-5 py-3">
           <div className="flex items-center gap-2">
             <div className={`w-2 h-2 rounded-full flex-shrink-0 ${dotColor}`} />
-            {expanded ? <ChevronDown size={14} className="text-[#64748b]" /> : <ChevronRight size={14} className="text-[#64748b]" />}
+            {!group.is_pending && (expanded ? <ChevronDown size={14} className="text-[#64748b]" /> : <ChevronRight size={14} className="text-[#64748b]" />)}
             <span className="font-semibold text-white">{group.display_name || group.name}</span>
             {group.source === 'compose' && <Layers size={12} className="text-[#475569]" />}
           </div>
+          {group.is_pending && group.error && (
+            <p className="text-[11px] text-red-400/80 mt-1 pl-4 truncate max-w-md" title={group.error}>{group.error}</p>
+          )}
         </td>
         <td className="px-5 py-3 text-[#64748b] text-xs">
-          {group.containers.length} container{group.containers.length > 1 ? 's' : ''}
+          {group.is_pending ? '—' : `${group.containers.length} container${group.containers.length !== 1 ? 's' : ''}`}
         </td>
         <td className="px-5 py-3"><GroupBadge status={group.status} count={runningCount} /></td>
         <td className="px-5 py-3 text-[#64748b] text-xs">
@@ -546,82 +658,103 @@ function GroupRow({ group, onOpenDrawer, onContainerAction, busy, autoExpand }) 
         </td>
         <td className="px-5 py-3">
           <div className="flex items-center justify-end gap-1" onClick={e => e.stopPropagation()}>
-            {group.status !== 'running' && (
-              <button onClick={() => doGroupAction(() => api.groups.start(group.id))} disabled={groupBusy}
-                className="p-1.5 rounded-lg text-green-400 hover:bg-green-500/10 disabled:opacity-40" title="Iniciar todos">
-                <Play size={14} />
-              </button>
+            {group.is_pending ? (
+              group.status === 'error' && group.app_id ? (
+                <button onClick={dismissPending} disabled={groupBusy}
+                  className="p-1.5 rounded-lg text-red-400 hover:bg-red-500/10 disabled:opacity-40" title="Limpar instalação com erro">
+                  <Trash2 size={14} />
+                </button>
+              ) : null
+            ) : (
+              <>
+                {group.status !== 'running' && (
+                  <button onClick={() => doGroupAction(() => api.groups.start(group.id))} disabled={groupBusy}
+                    className="p-1.5 rounded-lg text-green-400 hover:bg-green-500/10 disabled:opacity-40" title="Iniciar todos">
+                    <Play size={14} />
+                  </button>
+                )}
+                {!group.is_core && group.status !== 'stopped' && (
+                  <button onClick={() => doGroupAction(() => api.groups.stop(group.id))} disabled={groupBusy}
+                    className="p-1.5 rounded-lg text-red-400 hover:bg-red-500/10 disabled:opacity-40" title="Parar todos">
+                    <Square size={14} />
+                  </button>
+                )}
+                {!group.is_core && (
+                  <button onClick={() => doGroupAction(() => api.groups.restart(group.id))} disabled={groupBusy}
+                    className="p-1.5 rounded-lg text-yellow-400 hover:bg-yellow-500/10 disabled:opacity-40" title="Reiniciar todos">
+                    <RotateCw size={14} />
+                  </button>
+                )}
+              </>
             )}
-            {group.status !== 'stopped' && (
-              <button onClick={() => doGroupAction(() => api.groups.stop(group.id))} disabled={groupBusy}
-                className="p-1.5 rounded-lg text-red-400 hover:bg-red-500/10 disabled:opacity-40" title="Parar todos">
-                <Square size={14} />
-              </button>
-            )}
-            <button onClick={() => doGroupAction(() => api.groups.restart(group.id))} disabled={groupBusy}
-              className="p-1.5 rounded-lg text-yellow-400 hover:bg-yellow-500/10 disabled:opacity-40" title="Reiniciar todos">
-              <RotateCw size={14} />
-            </button>
           </div>
         </td>
       </tr>
 
-      {expanded && group.containers.map(c => (
-        <tr key={c.id} className="bg-[#0f1117]/40 hover:bg-[#2a2d3e]/20 transition-colors cursor-pointer"
-          onClick={() => onOpenDrawer(c)}>
-          <td className="px-5 py-2.5 pl-14">
-            <div className="flex items-center gap-2">
-              <div className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${
-                c.status === 'running' ? 'bg-green-400' : c.status === 'exited' ? 'bg-red-400' : 'bg-yellow-400'
-              }`} />
-              <span className="text-sm text-[#94a3b8]">{c.name}</span>
-            </div>
-          </td>
-          <td className="px-5 py-2.5 text-[#475569] font-mono text-xs">{c.image}</td>
-          <td className="px-5 py-2.5"><StatusBadge status={c.status} /></td>
-          <td className="px-5 py-2.5 text-[#64748b] text-xs">
-            {Object.entries(c.ports || {}).map(([k, v]) => (
-              <span key={k} className="mr-2">{Array.isArray(v) ? v.join(',') : v}:{k.split('/')[0]}</span>
-            ))}
-          </td>
-          <td className="px-5 py-2.5">
-            <div className="flex items-center justify-end gap-1" onClick={e => e.stopPropagation()}>
-              {c.status !== 'running' && (
-                <button onClick={() => onContainerAction(c.id, () => api.containers.start(c.id))}
-                  disabled={busy[c.id]}
-                  className="p-1.5 rounded-lg text-green-400 hover:bg-green-500/10 disabled:opacity-40" title="Start">
-                  <Play size={13} />
+      {expanded && group.containers.map(c => {
+        const isCore = c.labels?.['pulse.core'] === 'true' || c.name === 'pulse_backend'
+        return (
+          <tr key={c.id} className="bg-[#0f1117]/40 hover:bg-[#2a2d3e]/20 transition-colors cursor-pointer"
+            onClick={() => onOpenDrawer(c)}>
+            <td className="px-5 py-2.5 pl-14">
+              <div className="flex items-center gap-2">
+                <div className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${
+                  c.status === 'running' ? 'bg-green-400' : c.status === 'exited' ? 'bg-red-400' : 'bg-yellow-400'
+                }`} />
+                <span className="text-sm text-[#94a3b8]">{c.name}</span>
+                {isCore && <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-300">core</span>}
+              </div>
+            </td>
+            <td className="px-5 py-2.5 text-[#475569] font-mono text-xs">{c.image}</td>
+            <td className="px-5 py-2.5"><StatusBadge status={c.status} /></td>
+            <td className="px-5 py-2.5 text-[#64748b] text-xs">
+              {Object.entries(c.ports || {}).map(([k, v]) => (
+                <span key={k} className="mr-2">{Array.isArray(v) ? v.join(',') : v}:{k.split('/')[0]}</span>
+              ))}
+            </td>
+            <td className="px-5 py-2.5">
+              <div className="flex items-center justify-end gap-1" onClick={e => e.stopPropagation()}>
+                {c.status !== 'running' && (
+                  <button onClick={() => onContainerAction(c.id, () => api.containers.start(c.id))}
+                    disabled={busy[c.id]}
+                    className="p-1.5 rounded-lg text-green-400 hover:bg-green-500/10 disabled:opacity-40" title="Start">
+                    <Play size={13} />
+                  </button>
+                )}
+                {!isCore && c.status === 'running' && (
+                  <button onClick={() => onContainerAction(c.id, () => api.containers.stop(c.id))}
+                    disabled={busy[c.id]}
+                    className="p-1.5 rounded-lg text-red-400 hover:bg-red-500/10 disabled:opacity-40" title="Stop">
+                    <Square size={13} />
+                  </button>
+                )}
+                {!isCore && (
+                  <button onClick={() => onContainerAction(c.id, () => api.containers.restart(c.id))}
+                    disabled={busy[c.id]}
+                    className="p-1.5 rounded-lg text-yellow-400 hover:bg-yellow-500/10 disabled:opacity-40" title="Restart">
+                    <RotateCw size={13} />
+                  </button>
+                )}
+                <button onClick={() => onOpenDrawer(c)}
+                  className="p-1.5 rounded-lg text-indigo-400 hover:bg-indigo-500/10" title="Abrir painel">
+                  <Settings size={13} />
                 </button>
-              )}
-              {c.status === 'running' && (
-                <button onClick={() => onContainerAction(c.id, () => api.containers.stop(c.id))}
-                  disabled={busy[c.id]}
-                  className="p-1.5 rounded-lg text-red-400 hover:bg-red-500/10 disabled:opacity-40" title="Stop">
-                  <Square size={13} />
-                </button>
-              )}
-              <button onClick={() => onContainerAction(c.id, () => api.containers.restart(c.id))}
-                disabled={busy[c.id]}
-                className="p-1.5 rounded-lg text-yellow-400 hover:bg-yellow-500/10 disabled:opacity-40" title="Restart">
-                <RotateCw size={13} />
-              </button>
-              <button onClick={() => onOpenDrawer(c)}
-                className="p-1.5 rounded-lg text-indigo-400 hover:bg-indigo-500/10" title="Abrir painel">
-                <Settings size={13} />
-              </button>
-              <button
-                onClick={() => {
-                  if (confirm(`Remover container "${c.name}"?`))
-                    onContainerAction(c.id, () => api.containers.remove(c.id, true))
-                }}
-                disabled={busy[c.id]}
-                className="p-1.5 rounded-lg text-[#64748b] hover:bg-red-500/10 hover:text-red-400 disabled:opacity-40" title="Remove">
-                <Trash2 size={13} />
-              </button>
-            </div>
-          </td>
-        </tr>
-      ))}
+                {!isCore && (
+                  <button
+                    onClick={() => {
+                      if (confirm(`Remover container "${c.name}"?`))
+                        onContainerAction(c.id, () => api.containers.remove(c.id, true))
+                    }}
+                    disabled={busy[c.id]}
+                    className="p-1.5 rounded-lg text-[#64748b] hover:bg-red-500/10 hover:text-red-400 disabled:opacity-40" title="Remove">
+                    <Trash2 size={13} />
+                  </button>
+                )}
+              </div>
+            </td>
+          </tr>
+        )
+      })}
     </>
   )
 }
@@ -630,23 +763,58 @@ function GroupRow({ group, onOpenDrawer, onContainerAction, busy, autoExpand }) 
 export default function Containers() {
   const location = useLocation()
   const focusGroup = location.state?.group || null
+  const highlightId = location.state?.highlight || null
   const [groups, setGroups]     = useState([])
   const [loading, setLoading]   = useState(true)
-  const [drawer, setDrawer]     = useState(null)   // container object
+  const [error, setError]       = useState('')
+  const [drawer, setDrawer]     = useState(null)
   const [busy, setBusy]         = useState({})
 
-  async function load() {
-    setLoading(true)
-    try { setGroups(await api.groups.list()) }
-    catch (e) { console.error(e) }
-    finally { setLoading(false) }
+  async function load(silent = false) {
+    if (!silent) setLoading(true)
+    setError('')
+    try {
+      const list = await api.groups.list()
+      setGroups(list)
+      if (highlightId) {
+        for (const g of list) {
+          const found = g.containers.find(c => c.id === highlightId || c.full_id === highlightId)
+          if (found) {
+            setDrawer(found)
+            break
+          }
+        }
+      }
+    } catch (e) {
+      setError(e.message || 'Erro ao carregar containers')
+    } finally {
+      if (!silent) setLoading(false)
+    }
   }
 
-  useEffect(() => { load() }, [])
+  useEffect(() => { load(false) }, []) // eslint-disable-line
+
+  useEffect(() => {
+    if (!highlightId || groups.length === 0) return
+    for (const g of groups) {
+      const found = g.containers.find(c => c.id === highlightId || c.full_id === highlightId)
+      if (found) {
+        setDrawer(found)
+        break
+      }
+    }
+  }, [highlightId]) // eslint-disable-line
 
   function containerAction(id, fn) {
     setBusy(b => ({ ...b, [id]: true }))
-    fn().then(() => load()).catch(e => alert(e.message)).finally(() => setBusy(b => ({ ...b, [id]: false })))
+    fn()
+      .then(() => {
+        bust('dash_groups', 'store_installed')
+        window.dispatchEvent(new Event('pulse-apps-changed'))
+        return load(true)
+      })
+      .catch(e => alert(e.message))
+      .finally(() => setBusy(b => ({ ...b, [id]: false })))
   }
 
   const totalContainers   = groups.reduce((s, g) => s + g.containers.length, 0)
@@ -661,12 +829,18 @@ export default function Containers() {
             {groups.length} apps · {runningContainers}/{totalContainers} rodando
           </p>
         </div>
-        <button onClick={load}
+        <button onClick={() => load(false)}
           className="flex items-center gap-2 px-3 py-2 bg-[#2a2d3e] text-[#94a3b8] rounded-lg hover:text-white hover:bg-[#3a3d4e] transition-colors text-sm">
           <RefreshCw size={14} />
           Atualizar
         </button>
       </div>
+
+      {error && (
+        <div className="px-4 py-3 bg-red-500/10 border border-red-500/20 rounded-xl text-xs text-red-400">
+          {error}
+        </div>
+      )}
 
       {loading ? (
         <div className="text-center text-[#64748b] py-16">Carregando...</div>
@@ -687,7 +861,8 @@ export default function Containers() {
                 <GroupRow key={g.id} group={g} busy={busy}
                   onOpenDrawer={setDrawer}
                   onContainerAction={containerAction}
-                  autoExpand={focusGroup === g.id}
+                  onReload={() => load(true)}
+                  autoExpand={focusGroup === g.id || g.containers.some(c => c.id === highlightId)}
                 />
               ))}
               {groups.length === 0 && (
@@ -702,7 +877,7 @@ export default function Containers() {
         <ContainerDrawer
           container={drawer}
           onClose={() => setDrawer(null)}
-          onSaved={() => { load(); setDrawer(null) }}
+          onSaved={() => { load(true); setDrawer(null) }}
         />
       )}
     </div>

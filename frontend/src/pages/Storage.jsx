@@ -2,10 +2,10 @@ import { useEffect, useState, useRef, useCallback } from 'react'
 import { useLocation } from 'react-router-dom'
 import { api } from '../api'
 import {
-  RefreshCw, HardDrive, Database, Folder, File, ChevronRight,
-  Upload, FolderPlus, Trash2, Edit2, Download, Home, ArrowLeft,
-  LayoutGrid, LayoutList, X, Save, Copy, Scissors, Clipboard,
-  FilePlus, ArrowLeft as Back,
+  RefreshCw, HardDrive, Database, Folder, File, FileText, ChevronRight,
+  Upload, FolderPlus, Trash2, Edit2, Download, ArrowLeft,
+  LayoutGrid, LayoutList, X, Save, Copy, Scissors,
+  FilePlus, ArrowLeft as Back, AlertTriangle,
 } from 'lucide-react'
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
@@ -24,18 +24,29 @@ function fmtDate(ts) {
 const TEXT_EXTS = new Set([
   'txt','md','json','yaml','yml','toml','ini','conf','cfg','env',
   'sh','bash','py','js','ts','jsx','tsx','html','css','xml','log',
-  'dockerfile','gitignore','sql','csv',
+  'dockerfile','gitignore','sql','csv','service','properties',
 ])
 function isText(name) {
-  const ext = name.split('.').pop()?.toLowerCase()
-  return TEXT_EXTS.has(ext) || name.toLowerCase() === 'dockerfile'
+  if (!name) return false
+  const lower = name.toLowerCase()
+  if (lower === 'dockerfile' || lower === 'makefile' || lower.startsWith('.env') || lower === '.gitignore') return true
+  if (!lower.includes('.')) return false
+  const ext = lower.split('.').pop()
+  return TEXT_EXTS.has(ext)
+}
+
+function validateSimpleName(raw) {
+  const n = (raw || '').trim()
+  if (!n) return 'Informe um nome'
+  if (n === '.' || n === '..' || n.includes('/') || n.includes('\\')) return 'Nome inválido (não use / ou ..)'
+  return ''
 }
 
 function Bar({ percent, warn = 70, crit = 85 }) {
   const color = percent > crit ? 'bg-red-500' : percent > warn ? 'bg-yellow-500' : 'bg-indigo-500'
   return (
     <div className="w-full bg-[#2a2d3e] rounded-full h-1.5 mt-2">
-      <div className={`h-1.5 rounded-full transition-all ${color}`} style={{ width: `${Math.min(percent, 100)}%` }} />
+      <div className={`h-1.5 rounded-full transition-all ${color}`} style={{ width: `${Math.min(Math.max(percent || 0, 0), 100)}%` }} />
     </div>
   )
 }
@@ -46,8 +57,10 @@ function RenameModal({ entry, onClose, onDone }) {
   const [saving, setSaving] = useState(false)
   const [err, setErr] = useState('')
   async function save() {
-    setSaving(true)
-    try { await api.files.rename(entry.path, name); onDone(); onClose() }
+    const vErr = validateSimpleName(name)
+    if (vErr) { setErr(vErr); return }
+    setSaving(true); setErr('')
+    try { await api.files.rename(entry.path, name.trim()); onDone(); onClose() }
     catch (e) { setErr(e.message) }
     finally { setSaving(false) }
   }
@@ -75,9 +88,10 @@ function MkdirModal({ currentPath, onClose, onDone }) {
   const [saving, setSaving] = useState(false)
   const [err, setErr] = useState('')
   async function save() {
-    if (!name.trim()) return
-    setSaving(true)
-    try { await api.files.mkdir(`${currentPath}/${name.trim()}`); onDone(); onClose() }
+    const vErr = validateSimpleName(name)
+    if (vErr) { setErr(vErr); return }
+    setSaving(true); setErr('')
+    try { await api.files.mkdir(`${currentPath.replace(/\/$/, '')}/${name.trim()}`); onDone(); onClose() }
     catch (e) { setErr(e.message) }
     finally { setSaving(false) }
   }
@@ -105,9 +119,10 @@ function NewFileModal({ currentPath, onClose, onDone }) {
   const [saving, setSaving] = useState(false)
   const [err, setErr] = useState('')
   async function save() {
-    if (!name.trim()) return
-    setSaving(true)
-    try { await api.files.writeText(`${currentPath}/${name.trim()}`, ''); onDone(); onClose() }
+    const vErr = validateSimpleName(name)
+    if (vErr) { setErr(vErr); return }
+    setSaving(true); setErr('')
+    try { await api.files.writeText(`${currentPath.replace(/\/$/, '')}/${name.trim()}`, '', false); onDone(); onClose() }
     catch (e) { setErr(e.message) }
     finally { setSaving(false) }
   }
@@ -131,18 +146,119 @@ function NewFileModal({ currentPath, onClose, onDone }) {
 }
 
 function EditorModal({ entry, onClose, onSaved }) {
-    // ... (existing code remains same)
+  const [content, setContent]     = useState('')
+  const [loading, setLoading]     = useState(true)
+  const [saving, setSaving]       = useState(false)
+  const [truncated, setTruncated] = useState(false)
+  const [err, setErr]             = useState('')
+
+  useEffect(() => {
+    let cancelled = false
+    setLoading(true); setErr('')
+    api.files.read(entry.path)
+      .then(res => {
+        if (cancelled) return
+        setContent(res.content || '')
+        setTruncated(Boolean(res.truncated))
+      })
+      .catch(e => { if (!cancelled) setErr(e.message) })
+      .finally(() => { if (!cancelled) setLoading(false) })
+    return () => { cancelled = true }
+  }, [entry.path])
+
+  async function handleSave() {
+    if (truncated || saving) return
+    setSaving(true); setErr('')
+    try {
+      await api.files.writeText(entry.path, content, true)
+      onSaved()
+      onClose()
+    } catch (e) {
+      setErr(e.message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  function onKeyDown(e) {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+      e.preventDefault()
+      handleSave()
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 bg-black/75 z-50 flex items-center justify-center p-4" onClick={onClose}>
+      <div
+        className="bg-[#1a1d27] border border-[#2a2d3e] rounded-2xl w-full max-w-3xl h-[80vh] flex flex-col shadow-2xl overflow-hidden"
+        onClick={e => e.stopPropagation()}
+      >
+        <div className="px-5 py-3.5 border-b border-[#2a2d3e] flex items-center justify-between flex-shrink-0">
+          <div className="min-w-0">
+            <h2 className="text-sm font-semibold text-white truncate">{entry.name}</h2>
+            <p className="text-[11px] text-[#64748b] font-mono truncate">{entry.path}</p>
+          </div>
+          <div className="flex items-center gap-2">
+            {!truncated && !loading && (
+              <button
+                onClick={handleSave}
+                disabled={saving}
+                className="flex items-center gap-1.5 px-3 py-1.5 bg-[#6366f1] hover:bg-[#4f46e5] text-white rounded-lg text-xs font-medium disabled:opacity-50"
+              >
+                <Save size={13} /> {saving ? 'Salvando...' : 'Salvar'}
+              </button>
+            )}
+            <button onClick={onClose} className="p-1.5 text-[#94a3b8] hover:text-white"><X size={16} /></button>
+          </div>
+        </div>
+
+        {truncated && (
+          <div className="px-5 py-2 bg-yellow-500/10 border-b border-yellow-500/20 flex items-center gap-2 text-xs text-yellow-300 flex-shrink-0">
+            <AlertTriangle size={14} />
+            Arquivo maior que 512 KB — exibindo pré-visualização somente leitura para evitar perda de dados.
+          </div>
+        )}
+
+        {err && (
+          <div className="px-5 py-2 bg-red-500/10 border-b border-red-500/20 text-xs text-red-400 flex-shrink-0">
+            {err}
+          </div>
+        )}
+
+        <div className="flex-1 min-h-0 flex flex-col">
+          {loading ? (
+            <div className="flex-1 flex items-center justify-center text-sm text-[#64748b]">Carregando arquivo...</div>
+          ) : (
+            <textarea
+              value={content}
+              readOnly={truncated}
+              onChange={e => setContent(e.target.value)}
+              onKeyDown={onKeyDown}
+              spellCheck={false}
+              className="flex-1 w-full bg-[#0f1117] text-[#e2e8f0] font-mono text-xs p-4 resize-none focus:outline-none leading-relaxed"
+            />
+          )}
+        </div>
+      </div>
+    </div>
+  )
 }
 
 function MountModal({ disk, onClose, onDone }) {
-  const [mountpoint, setMountpoint] = useState(`/mnt/${disk.label || disk.name}`)
+  const safeSlug = String(disk.label || disk.name || 'disk').trim().replace(/\s+/g, '-').replace(/[^a-zA-Z0-9_.-]/g, '') || 'disk'
+  const [mountpoint, setMountpoint] = useState(`/mnt/${safeSlug}`)
   const [saving, setSaving] = useState(false)
   const [err, setErr] = useState('')
 
   async function mount() {
-    setSaving(true)
+    const mp = mountpoint.trim()
+    if (/\s/.test(mp)) {
+      setErr('O ponto de montagem não pode conter espaços.')
+      return
+    }
+    setSaving(true); setErr('')
     try {
-      await api.storage.mount(disk.uuid, mountpoint, disk.fstype)
+      await api.storage.mount(disk.uuid, mp, disk.fstype, disk.device)
       onDone()
       onClose()
     } catch (e) {
@@ -159,8 +275,8 @@ function MountModal({ disk, onClose, onDone }) {
         <div className="space-y-1">
           <p className="text-[10px] text-[#64748b] uppercase font-bold">DISCO</p>
           <p className="text-xs text-white bg-[#0f1117] p-2 rounded border border-[#2a2d3e]">
-            {disk.label} ({disk.device}) <br/>
-            <span className="text-[#64748b]">{disk.uuid}</span>
+            {disk.label || disk.name} ({disk.device}) <br/>
+            <span className="text-[#64748b]">{disk.uuid || 'Sem UUID (usará dispositivo)'}</span>
           </p>
         </div>
         <div className="space-y-1">
@@ -168,7 +284,7 @@ function MountModal({ disk, onClose, onDone }) {
           <input value={mountpoint} onChange={e => setMountpoint(e.target.value)}
             className="w-full bg-[#0f1117] border border-[#2a2d3e] text-white text-sm rounded-lg px-3 py-2"
             autoFocus />
-          <p className="text-[10px] text-[#64748b]">Será adicionado ao /etc/fstab para persistência.</p>
+          <p className="text-[10px] text-[#64748b]">Use /mnt/... ou /media/... (sem espaços). Será persistido no /etc/fstab.</p>
         </div>
         {err && <p className="text-xs text-red-400">{err}</p>}
         <div className="flex justify-end gap-3">
@@ -190,10 +306,13 @@ function ContextMenu({ x, y, entry, clipboard, onAction, onClose }) {
     function handler(e) { if (ref.current && !ref.current.contains(e.target)) onClose() }
     document.addEventListener('mousedown', handler)
     return () => document.removeEventListener('mousedown', handler)
-  }, [])
+  }, [onClose])
+
   const items = entry
     ? [
-        { label: isText(entry.name) ? 'Editar' : 'Abrir', action: 'open', icon: '📄' },
+        ...(entry.type === 'dir' || isText(entry.name)
+          ? [{ label: entry.type === 'dir' ? 'Abrir pasta' : 'Editar texto', action: 'open', icon: entry.type === 'dir' ? '📁' : '📄' }]
+          : []),
         { label: 'Copiar', action: 'copy', icon: '📋' },
         { label: 'Recortar', action: 'cut', icon: '✂️' },
         ...(clipboard ? [{ label: 'Colar aqui', action: 'paste', icon: '📌' }] : []),
@@ -202,7 +321,7 @@ function ContextMenu({ x, y, entry, clipboard, onAction, onClose }) {
         entry.type === 'file' ? { label: 'Download', action: 'download', icon: '⬇️' } : null,
         null,
         { label: 'Excluir', action: 'delete', icon: '🗑️', danger: true },
-      ].filter(Boolean)
+      ].filter((item, idx, arr) => item !== null || (idx > 0 && arr[idx - 1] !== null))
     : [
         { label: 'Nova Pasta', action: 'mkdir', icon: '📁' },
         { label: 'Novo Arquivo', action: 'newfile', icon: '📄' },
@@ -232,39 +351,52 @@ function FileBrowser({ initialPath, onBack, clipboard, setClipboard }) {
   const [dir, setDir] = useState(null)
   const [path, setPath] = useState(initialPath)
   const [loading, setLoading] = useState(false)
+  const [fatalError, setFatalError] = useState('')
   const [error, setError] = useState('')
-  const [viewMode, setViewMode] = useState('list') // 'list' | 'grid'
-  const [contextMenu, setContextMenu] = useState(null) // { x, y, entry }
+  const [viewMode, setViewMode] = useState('list')
+  const [contextMenu, setContextMenu] = useState(null)
   const [renameTarget, setRenameTarget] = useState(null)
   const [mkdirOpen, setMkdirOpen] = useState(false)
   const [newFileOpen, setNewFileOpen] = useState(false)
   const [editorTarget, setEditorTarget] = useState(null)
   const uploadRef = useRef(null)
+  const errTimerRef = useRef(null)
+
+  useEffect(() => {
+    return () => { if (errTimerRef.current) clearTimeout(errTimerRef.current) }
+  }, [])
 
   function showError(msg) {
+    if (errTimerRef.current) clearTimeout(errTimerRef.current)
     setError(msg)
-    setTimeout(() => setError(''), 4000)
+    errTimerRef.current = setTimeout(() => setError(''), 5000)
   }
 
   const browse = useCallback(async (p) => {
     setLoading(true)
+    setFatalError('')
     try {
       const data = await api.files.browse(p)
-      setDir(data); setPath(data.path)
-    } catch (e) { showError(e.message) }
-    finally { setLoading(false) }
-  }, [])
+      setDir(data)
+      setPath(data.path)
+    } catch (e) {
+      if (!dir) setFatalError(e.message)
+      else showError(e.message)
+    } finally {
+      setLoading(false)
+    }
+  }, [dir])
 
-  useEffect(() => { browse(initialPath) }, [initialPath])
+  useEffect(() => { browse(initialPath) }, [initialPath]) // eslint-disable-line
 
   function handleContextMenu(e, entry = null) {
     e.preventDefault()
     e.stopPropagation()
     const margin = 8
-    const menuW = 180, menuH = 220
+    const menuW = 190, menuH = 240
     let x = e.clientX, y = e.clientY
-    if (x + menuW > window.innerWidth) x = window.innerWidth - menuW - margin
-    if (y + menuH > window.innerHeight) y = window.innerHeight - menuH - margin
+    if (x + menuW > window.innerWidth) x = Math.max(margin, window.innerWidth - menuW - margin)
+    if (y + menuH > window.innerHeight) y = Math.max(margin, window.innerHeight - menuH - margin)
     setContextMenu({ x, y, entry })
   }
 
@@ -299,18 +431,16 @@ function FileBrowser({ initialPath, onBack, clipboard, setClipboard }) {
   }
 
   async function handleUpload(e) {
-    const file = e.target.files[0]; if (!file) return
-    const formData = new FormData()
-    formData.append('file', file)
+    const file = e.target.files?.[0]
+    if (!file) return
     try {
-      const key = localStorage.getItem('pulse_key') || sessionStorage.getItem('pulse_key') || ''
-      const res = await fetch(`/api/files/upload?path=${encodeURIComponent(path)}`, {
-        method: 'POST', headers: { 'X-Pulse-Key': key }, body: formData,
-      })
-      if (!res.ok) throw new Error(await res.text())
+      await api.files.upload(path, file)
       browse(path)
-    } catch (e) { showError(e.message) }
-    e.target.value = ''
+    } catch (err) {
+      showError(err.message)
+    } finally {
+      e.target.value = ''
+    }
   }
 
   const entries = dir?.entries || []
@@ -351,6 +481,7 @@ function FileBrowser({ initialPath, onBack, clipboard, setClipboard }) {
             <span className="text-xs text-indigo-400 bg-indigo-500/10 px-2 py-0.5 rounded-full flex items-center gap-1">
               {clipboard.op === 'copy' ? <Copy size={10} /> : <Scissors size={10} />}
               {clipboard.entry.name}
+              <button onClick={() => handleAction('paste')} className="ml-1 underline hover:text-white">Colar</button>
               <button onClick={() => setClipboard(null)} className="ml-1 hover:text-white"><X size={10} /></button>
             </span>
           )}
@@ -369,7 +500,7 @@ function FileBrowser({ initialPath, onBack, clipboard, setClipboard }) {
             <Upload size={13} />Upload
           </button>
           <input ref={uploadRef} type="file" className="hidden" onChange={handleUpload} />
-          <button onClick={() => browse(path)} className="p-1.5 bg-[#2a2d3e] text-[#94a3b8] rounded-lg hover:text-white">
+          <button onClick={() => browse(path)} className="p-1.5 bg-[#2a2d3e] text-[#94a3b8] rounded-lg hover:text-white" title="Atualizar">
             <RefreshCw size={13} />
           </button>
           <div className="flex rounded-lg overflow-hidden border border-[#2a2d3e]">
@@ -388,6 +519,13 @@ function FileBrowser({ initialPath, onBack, clipboard, setClipboard }) {
       {/* Content */}
       {loading ? (
         <div className="flex-1 flex items-center justify-center text-[#64748b]">Carregando...</div>
+      ) : fatalError ? (
+        <div className="flex-1 flex flex-col items-center justify-center gap-3 text-center">
+          <p className="text-sm text-red-400">{fatalError}</p>
+          <button onClick={onBack} className="px-4 py-2 bg-[#2a2d3e] text-white rounded-lg text-xs hover:bg-[#3a3d4e]">
+            Voltar ao Armazenamento
+          </button>
+        </div>
       ) : viewMode === 'list' ? (
         <div className="bg-[#1a1d27] border border-[#2a2d3e] rounded-xl overflow-auto flex-1 min-h-0">
           <table className="w-full text-sm">
@@ -424,8 +562,8 @@ function FileBrowser({ initialPath, onBack, clipboard, setClipboard }) {
                     <div className="flex items-center justify-end gap-1" onClick={e => e.stopPropagation()}>
                       {isText(entry.name) && entry.type === 'file' && (
                         <button onClick={() => setEditorTarget(entry)}
-                          className="p-1.5 rounded-lg text-[#64748b] hover:text-indigo-400 hover:bg-indigo-500/10" title="Editar">
-                          <Edit2 size={13} />
+                          className="p-1.5 rounded-lg text-[#64748b] hover:text-indigo-400 hover:bg-indigo-500/10" title="Editar texto">
+                          <FileText size={13} />
                         </button>
                       )}
                       {entry.type === 'file' && (
@@ -453,7 +591,6 @@ function FileBrowser({ initialPath, onBack, clipboard, setClipboard }) {
           </table>
         </div>
       ) : (
-        /* Grid view */
         <div className="flex-1 overflow-auto min-h-0">
           {entries.length === 0 ? (
             <p className="text-center text-[#64748b] py-12">Pasta vazia</p>
@@ -562,7 +699,7 @@ export default function Storage() {
       {loading ? (
         <div className="text-center text-[#64748b] py-16">Carregando...</div>
       ) : !data ? (
-        <div className="text-center text-red-400 py-16">Erro ao carregar dados</div>
+        <div className="text-center text-red-400 py-16">Erro ao carregar dados de armazenamento</div>
       ) : (
         <>
           {/* Disks */}
@@ -597,11 +734,10 @@ export default function Storage() {
                       <span>{fmt(disk.total)} total</span>
                     </div>
                   </div>
-                  {/* Unmount for non-root paths */}
-                  {disk.mountpoint !== '/' && disk.mountpoint !== '/host' && (
-                     <button 
+                  {(disk.mountpoint.startsWith('/mnt/') || disk.mountpoint.startsWith('/media/')) && (
+                     <button
                        onClick={() => handleUnmount(disk.mountpoint)}
-                       className="absolute top-2 right-2 p-1.5 opacity-0 group-hover:opacity-100 hover:text-red-400 bg-[#0f1117]/80 rounded-lg transition-opacity" title="Desmontar e remover do Pulse">
+                       className="absolute top-2 right-2 p-1.5 opacity-0 group-hover:opacity-100 hover:text-red-400 bg-[#0f1117]/80 rounded-lg transition-opacity" title="Desmontar e remover do fstab">
                        <Trash2 size={12} />
                      </button>
                   )}
@@ -625,7 +761,7 @@ export default function Storage() {
                       <p className="text-sm font-medium text-white">{disk.label || disk.name}</p>
                       <p className="text-[10px] text-[#64748b] uppercase font-mono">{disk.device} · {disk.size}</p>
                    </div>
-                   <button 
+                   <button
                      onClick={() => setMountTarget(disk)}
                      className="px-3 py-1.5 bg-indigo-500/10 text-indigo-400 hover:bg-indigo-500 hover:text-white rounded-lg text-xs font-medium transition-all">
                      Montar
@@ -657,12 +793,12 @@ export default function Storage() {
                 <tbody className="divide-y divide-[#2a2d3e]">
                   {data.volumes.map((vol, i) => (
                     <tr key={i}
-                      className="hover:bg-[#2a2d3e]/30 transition-colors cursor-pointer"
-                      onClick={() => setBrowsePath(vol.mountpoint)}>
+                      className={`transition-colors ${vol.mountpoint ? 'hover:bg-[#2a2d3e]/30 cursor-pointer' : 'opacity-60'}`}
+                      onClick={() => vol.mountpoint && setBrowsePath(vol.mountpoint)}>
                       <td className="px-5 py-3 font-medium text-white text-xs truncate max-w-[200px]">{vol.name}</td>
                       <td className="px-5 py-3 text-[#64748b] text-xs">{vol.driver}</td>
                       <td className="px-5 py-3 text-[#94a3b8] text-xs">{fmt(vol.size)}</td>
-                      <td className="px-5 py-3 text-[#475569] font-mono text-xs truncate max-w-[200px]">{vol.mountpoint}</td>
+                      <td className="px-5 py-3 text-[#475569] font-mono text-xs truncate max-w-[200px]">{vol.mountpoint || '—'}</td>
                     </tr>
                   ))}
                   {data.volumes.length === 0 && (

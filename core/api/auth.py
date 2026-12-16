@@ -6,7 +6,7 @@ Auth module — supports two modes:
 
 Credentials can arrive as:
   - HTTP headers:  X-Pulse-Key, X-Pulse-User, X-Pulse-Pass
-  - Query params:  ?key=, ?user=, ?pass=   (WebSocket — browsers can't send WS custom headers)
+  - Query params:  ?key=, ?user=, ?pass=   (WebSocket / file downloads)
 
 HTTPConnection is the base class for both Request and WebSocket,
 so this dependency works for all connection types.
@@ -14,12 +14,29 @@ so this dependency works for all connection types.
 import json
 import os
 import secrets
+import tempfile
+import threading
 from pathlib import Path
-from fastapi import HTTPException
+from fastapi import HTTPException, WebSocketException, status
 from starlette.requests import HTTPConnection
 
 _DATA_DIR = Path(os.getenv("PULSE_DATA_DIR", "/app/data"))
 _AUTH_FILE = _DATA_DIR / "auth.json"
+_AUTH_LOCK = threading.Lock()
+
+PUBLIC_PATHS = {
+    "/api/health",
+    "/api/auth/status",
+    "/api/auth/login",
+    "/api/auth/setup",
+    "/api/auth/setup-user",
+}
+
+
+def _raise_auth_error(conn: HTTPConnection, status_code: int, detail: str):
+    if conn.scope.get("type") == "websocket":
+        raise WebSocketException(code=status.WS_1008_POLICY_VIOLATION, reason=detail)
+    raise HTTPException(status_code=status_code, detail=detail)
 
 
 # ─── API-key helpers ─────────────────────────────────────────────────────────
@@ -27,10 +44,10 @@ _AUTH_FILE = _DATA_DIR / "auth.json"
 def _load_key_from_file() -> str:
     try:
         if _AUTH_FILE.exists():
-            data = json.loads(_AUTH_FILE.read_text())
+            data = json.loads(_AUTH_FILE.read_text(encoding="utf-8"))
             return data.get("key", "")
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"[Auth] Failed reading {_AUTH_FILE}: {e}")
     return ""
 
 
@@ -49,8 +66,19 @@ def setup_required() -> bool:
 
 
 def save_key(key: str) -> None:
-    _DATA_DIR.mkdir(parents=True, exist_ok=True)
-    _AUTH_FILE.write_text(json.dumps({"key": key}))
+    with _AUTH_LOCK:
+        _DATA_DIR.mkdir(parents=True, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(dir=str(_DATA_DIR), suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump({"key": key}, f)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_path, _AUTH_FILE)
+        except Exception:
+            if os.path.exists(tmp_path):
+                os.unlink(tmp_path)
+            raise
 
 
 # ─── Credential extraction ────────────────────────────────────────────────────
@@ -74,7 +102,7 @@ def _resolve_user(conn: HTTPConnection) -> dict | None:
             from services.user_service import verify_password
             user = verify_password(username, password)
             if not user:
-                raise HTTPException(status_code=401, detail="Invalid credentials")
+                _raise_auth_error(conn, 401, "Invalid credentials")
             return user
         return None
 
@@ -86,27 +114,39 @@ def _resolve_user(conn: HTTPConnection) -> dict | None:
     return None
 
 
+def _is_self_service_user_route(path: str, method: str) -> bool:
+    if path == "/api/users/me/preferences" and method in ("GET", "PUT"):
+        return True
+    if path.startswith("/api/users/") and path.endswith("/change-password") and method == "POST":
+        return True
+    return False
+
+
 # ─── FastAPI dependencies ─────────────────────────────────────────────────────
 
 def verify_key(conn: HTTPConnection):
     """Global auth dependency — works for HTTP and WebSocket."""
-    # Auth endpoints must always be publicly accessible (login, status, setup)
     path = conn.scope.get("path", "")
-    if path.startswith("/api/auth/"):
+    if path in PUBLIC_PATHS:
         return
 
     if not auth_enabled():
+        conn.state.user = {"username": "admin", "role": "admin"}
         return
 
     user = _resolve_user(conn)
     if user is None:
-        raise HTTPException(status_code=401, detail="Authentication required")
+        _raise_auth_error(conn, 401, "Authentication required")
 
-    # Viewer: block mutation methods (WebSocket is always read-only)
     is_ws = conn.scope.get("type") == "websocket"
     method = conn.scope.get("method", "GET")
-    if user["role"] == "viewer" and not is_ws and method not in ("GET", "HEAD", "OPTIONS"):
-        raise HTTPException(status_code=403, detail="Viewers cannot perform write operations")
+
+    # Viewers must never access interactive PTY/container shells over WebSocket
+    if user["role"] == "viewer":
+        if is_ws and path.startswith("/api/terminal/"):
+            _raise_auth_error(conn, 403, "Admin access required for terminal")
+        if not is_ws and method not in ("GET", "HEAD", "OPTIONS") and not _is_self_service_user_route(path, method):
+            _raise_auth_error(conn, 403, "Viewers cannot perform write operations")
 
     conn.state.user = user
 
@@ -116,9 +156,9 @@ def require_admin(conn: HTTPConnection):
     if not auth_enabled():
         return
 
-    user = _resolve_user(conn)
+    user = getattr(conn.state, "user", None) or _resolve_user(conn)
     if user is None or user.get("role") != "admin":
-        raise HTTPException(status_code=403, detail="Admin access required")
+        _raise_auth_error(conn, 403, "Admin access required")
 
 
 def no_auth():
