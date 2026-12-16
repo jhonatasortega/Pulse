@@ -72,7 +72,7 @@ services:
         $tmpTar = Join-Path $env:TEMP "pulse_deploy.tar.gz"
         tar -czf $tmpTar --exclude=node_modules --exclude=.vite --exclude=__pycache__ --exclude=data --exclude=.git .
         scp $tmpTar "$($Target):/tmp/pulse_deploy.tar.gz"
-        ssh "$Target" "tar -xzf /tmp/pulse_deploy.tar.gz -C $RemoteDir && rm -f /tmp/pulse_deploy.tar.gz"
+        ssh "$Target" "chmod -R u+rwX $RemoteDir 2>/dev/null || true; tar --no-same-permissions -xzf /tmp/pulse_deploy.tar.gz -C $RemoteDir && chmod -R u+rwX $RemoteDir && rm -f /tmp/pulse_deploy.tar.gz"
         Remove-Item -Force $tmpTar -ErrorAction SilentlyContinue
     }
     ssh "$Target" "cd $RemoteDir && docker compose up -d --build --remove-orphans"
