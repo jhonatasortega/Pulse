@@ -158,8 +158,8 @@ Open `http://<your-server-ip>:3000` — on first access you'll create your admin
 
 ```bash
 # Usage: ./deploy.sh user@host [remote_dir]
-./deploy.sh pi@192.168.0.100
-./deploy.sh pi@192.168.0.100 /home/pi/pulse
+./deploy.sh usuario@ip-do-pi
+./deploy.sh usuario@ip-do-pi /caminho/no/pi
 ```
 
 ---
@@ -172,7 +172,7 @@ Open `http://<your-server-ip>:3000` — on first access you'll create your admin
 services:
   pulse-backend:
     build: .
-    image: pulse-backend:1.2.1
+    image: pulse-backend:1.2.2
     container_name: pulse_backend
     pid: host                    # required for DNS wizard (nsenter)
     privileged: true             # required for disk mounting and fstab management

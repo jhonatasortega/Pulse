@@ -49,7 +49,7 @@ class TransferRequest(BaseModel):
 
 class HostsEntryRequest(BaseModel):
     hostname: str  # e.g. "plex.local"
-    ip: str        # e.g. "192.168.2.100"
+    ip: str        # e.g. "192.168.1.10"
 
 
 @router.get("/roots")
@@ -191,7 +191,7 @@ def apply_hosts_entry(req: HostsEntryRequest):
     try:
         ipaddress.ip_address(ip_str)
     except ValueError:
-        raise HTTPException(400, f"IP inválido: '{ip_str}' (informe um endereço IPv4/IPv6 como 192.168.2.100)")
+        raise HTTPException(400, f"IP inválido: '{ip_str}' (informe um endereço IPv4/IPv6 como 192.168.1.10)")
 
     if not re.match(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$", hostname):
         raise HTTPException(400, f"Hostname inválido: '{hostname}'")

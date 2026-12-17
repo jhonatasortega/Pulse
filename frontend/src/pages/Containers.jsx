@@ -733,7 +733,7 @@ function LocalDomainTab({ container }) {
       <div>
         <label className="text-xs text-[#64748b] block mb-1">IP do Servidor (LAN)</label>
         <div className="flex gap-2">
-          <input value={ip} onChange={e => setIp(e.target.value)} placeholder="192.168.2.100"
+          <input value={ip} onChange={e => setIp(e.target.value)} placeholder="192.168.1.10"
             className="flex-1 bg-[#0f1117] border border-[#2a2d3e] text-white text-sm rounded-lg px-3 py-2 font-mono" />
           <button onClick={copy} title="Copiar entrada /etc/hosts"
             className="px-3 py-2 bg-[#2a2d3e] text-[#94a3b8] hover:text-white rounded-lg text-xs flex items-center gap-1.5">

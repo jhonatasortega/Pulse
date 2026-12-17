@@ -3,6 +3,12 @@
 Cada versão do Pulse tem uma tag `vX.Y.Z` e uma release no GitHub com as notas abaixo.
 Este arquivo também vai dentro da imagem, então a tela **Sobre** mostra as notas mesmo sem internet.
 
+## v1.2.2 — 2026-12-17
+
+### Correções
+
+- **Sem dados pessoais no repositório.** Exemplos de deploy e de IP passam a usar valores genéricos (`usuario@ip-do-pi`, `192.168.1.10`), e a configuração local do Claude Code (`.claude/settings.local.json`) deixou de ser versionada.
+
 ## v1.2.1 — 2026-12-17
 
 ### Correções

@@ -5,7 +5,7 @@ set -euo pipefail
 
 if [ -z "${1:-}" ]; then
   echo "Usage: ./deploy.sh user@host [remote_dir]"
-  echo "Example: ./deploy.sh jortega@192.168.2.100 /home/jortega/pulse"
+  echo "Example: ./deploy.sh usuario@ip-do-pi /caminho/no/pi"
   exit 1
 fi
 
