@@ -39,7 +39,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: pulse-backend:1.1.0
+    image: pulse-backend:1.2.0
     container_name: pulse_backend
     ports:
       - "3000:3000"
@@ -70,9 +70,25 @@ services:
         rsync -avz --progress --exclude 'node_modules' --exclude '.vite' --exclude '__pycache__' --exclude '*.pyc' --exclude 'data/' --exclude '.git' . "$($Target):$RemoteDir/"
     } else {
         $tmpTar = Join-Path $env:TEMP "pulse_deploy.tar.gz"
-        tar -czf $tmpTar --exclude=node_modules --exclude=.vite --exclude=__pycache__ --exclude=data --exclude=.git .
+        tar -czf $tmpTar --exclude=node_modules --exclude=.vite --exclude=__pycache__ --exclude=data --exclude=.git --exclude=.claude .
         scp $tmpTar "$($Target):/tmp/pulse_deploy.tar.gz"
-        ssh "$Target" "chmod -R u+rwX $RemoteDir 2>/dev/null || true; tar --no-same-permissions -xzf /tmp/pulse_deploy.tar.gz -C $RemoteDir && chmod -R u+rwX $RemoteDir && rm -f /tmp/pulse_deploy.tar.gz"
+        if ($LASTEXITCODE -ne 0) { throw "Falha ao copiar o pacote para $Target" }
+        # O tar do Windows grava as pastas como r-x. Extrair direto por cima falhava
+        # em parte dos arquivos, então: extrai numa pasta temporária, libera escrita
+        # e copia por cima (sem tocar em data/, que é do root).
+        $remoteCmd = @(
+            "set -e",
+            "rm -rf /tmp/pulse_stage",
+            "mkdir -p /tmp/pulse_stage",
+            "tar --no-same-permissions --no-overwrite-dir --warning=no-unknown-keyword -xzf /tmp/pulse_deploy.tar.gz -C /tmp/pulse_stage",
+            "chmod -R u+rwX /tmp/pulse_stage",
+            "chmod u+rwx $RemoteDir",
+            "find $RemoteDir -mindepth 1 -maxdepth 1 ! -name data -exec chmod -R u+rwX {} +",
+            "cp -rT /tmp/pulse_stage $RemoteDir",
+            "rm -rf /tmp/pulse_stage /tmp/pulse_deploy.tar.gz"
+        ) -join "; "
+        ssh "$Target" $remoteCmd
+        if ($LASTEXITCODE -ne 0) { throw "Falha ao extrair o pacote em ${Target}:$RemoteDir" }
         Remove-Item -Force $tmpTar -ErrorAction SilentlyContinue
     }
     ssh "$Target" "cd $RemoteDir && docker compose up -d --build --remove-orphans"

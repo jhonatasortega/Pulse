@@ -3,9 +3,10 @@ import { useNavigate } from 'react-router-dom'
 import { api, metricsSocket } from '../api'
 import { memCache, bust } from '../cache'
 import { auth } from '../auth'
+import AboutPanel from './About'
 import {
   Play, Square, RotateCw, ExternalLink, X, Image, Upload, HardDrive,
-  Layers, LayoutList, Eye, SlidersHorizontal, Check, Loader2, AlertCircle, Trash2,
+  Layers, LayoutList, Eye, SlidersHorizontal, Check, Loader2, AlertCircle, Trash2, Info,
 } from 'lucide-react'
 
 function greeting() {
@@ -583,7 +584,9 @@ export default function Dashboard({ isVisible = true }) {
     try { return JSON.parse(localStorage.getItem('pulse_dash_hidden') || '[]') } catch { return [] }
   })
   const [filterOpen, setFilterOpen] = useState(false)
+  const [aboutOpen, setAboutOpen] = useState(false)
   const settingsRef = useRef(null)
+  const aboutRef = useRef(null)
   const filterRef = useRef(null)
   const navigate = useNavigate()
 
@@ -602,10 +605,13 @@ export default function Dashboard({ isVisible = true }) {
       if (settingsOpen && settingsRef.current && !settingsRef.current.contains(e.target)) {
         setSettingsOpen(false)
       }
+      if (aboutOpen && aboutRef.current && !aboutRef.current.contains(e.target)) {
+        setAboutOpen(false)
+      }
     }
-    if (filterOpen || settingsOpen) document.addEventListener('mousedown', handleClick)
+    if (filterOpen || settingsOpen || aboutOpen) document.addEventListener('mousedown', handleClick)
     return () => document.removeEventListener('mousedown', handleClick)
-  }, [filterOpen, settingsOpen])
+  }, [filterOpen, settingsOpen, aboutOpen])
 
   function toggleViewMode() {
     const next = viewMode === 'grouped' ? 'ungrouped' : 'grouped'
@@ -735,7 +741,7 @@ export default function Dashboard({ isVisible = true }) {
             </button>
 
             <div className="relative" ref={filterRef}>
-              <button onClick={() => { setFilterOpen(o => !o); setSettingsOpen(false) }}
+              <button onClick={() => { setFilterOpen(o => !o); setSettingsOpen(false); setAboutOpen(false) }}
                 className={`p-2 rounded-xl transition-colors ${filterOpen ? 'bg-[#6366f1] text-white' : 'bg-black/20 backdrop-blur-sm text-[#94a3b8] hover:text-white'}`}
                 title="Filtrar itens">
                 <SlidersHorizontal size={16} />
@@ -753,12 +759,21 @@ export default function Dashboard({ isVisible = true }) {
             </div>
 
             <div className="relative" ref={settingsRef}>
-              <button onClick={() => { setSettingsOpen(o => !o); setFilterOpen(false) }}
+              <button onClick={() => { setSettingsOpen(o => !o); setFilterOpen(false); setAboutOpen(false) }}
                 className={`p-2 rounded-xl transition-colors ${settingsOpen ? 'bg-[#6366f1] text-white' : 'bg-black/20 backdrop-blur-sm text-[#94a3b8] hover:text-white'}`}
                 title="Aparência">
                 <Image size={16} />
               </button>
               {settingsOpen && <WallpaperPanel onClose={() => setSettingsOpen(false)} />}
+            </div>
+
+            <div className="relative" ref={aboutRef}>
+              <button onClick={() => { setAboutOpen(o => !o); setFilterOpen(false); setSettingsOpen(false) }}
+                className={`p-2 rounded-xl transition-colors ${aboutOpen ? 'bg-[#6366f1] text-white' : 'bg-black/20 backdrop-blur-sm text-[#94a3b8] hover:text-white'}`}
+                title="Sobre">
+                <Info size={16} />
+              </button>
+              {aboutOpen && <AboutPanel onClose={() => setAboutOpen(false)} />}
             </div>
           </div>
         </div>
