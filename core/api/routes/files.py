@@ -7,9 +7,24 @@ from urllib.parse import quote
 from fastapi import APIRouter, HTTPException, UploadFile, File
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
-from services import file_service
+from services import docker_service, file_service
 
 router = APIRouter()
+
+
+def _host_path_for_root(base: str):
+    """
+    Path on the Pi host that a browsable root corresponds to, so a folder picked in the
+    file browser can become a Docker bind-mount source. None when it has no host path
+    (the Pulse container's own /tmp).
+    """
+    if base == "/host":
+        return "/"
+    if base == "/app/data":
+        return docker_service.get_host_data_dir("/app/data")
+    if base == "/tmp":
+        return None
+    return base  # /mnt, /media, /home, /var/lib/docker/volumes are mounted at the same path
 
 
 class MkdirRequest(BaseModel):
@@ -39,7 +54,10 @@ class HostsEntryRequest(BaseModel):
 
 @router.get("/roots")
 def list_roots():
-    return file_service.list_roots()
+    roots = file_service.list_roots()
+    for r in roots:
+        r["host_path"] = _host_path_for_root(r["path"])
+    return roots
 
 
 @router.get("/browse")
