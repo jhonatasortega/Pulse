@@ -30,6 +30,7 @@ services:
     image: pulse-backend:1.0.0
     container_name: pulse_backend
     ports:
+      - "80:3000"
       - "3000:3000"
     volumes:
       - ./data:/app/data
