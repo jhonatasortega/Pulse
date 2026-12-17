@@ -97,7 +97,7 @@ A beautiful, lightweight alternative to Portainer and CasaOS — with a macOS-in
 - **Navigate from dashboard** — click the arrow on a tile to go straight to that group
 
 ### App Store
-- **519+ apps** across 6 stores (expandable)
+- **Hundreds of apps** across 5 stores (expandable)
 - **Multi-store** — enable/disable stores, add custom zip store URLs
 - **Edit before install** — full docker-compose editor before deploying
 - **Official icons** — app icons preserved from store metadata
@@ -109,7 +109,6 @@ A beautiful, lightweight alternative to Portainer and CasaOS — with a macOS-in
 | Play Store (x86) | Community zip store |
 | Play Store (ARM) | Community zip store |
 | Home Automation | Home Assistant ecosystem |
-| Big Bear Store | Curated self-hosted apps |
 | Pentest Tools | Security & network tools |
 
 ### Storage & Files
@@ -173,7 +172,7 @@ Open `http://<your-server-ip>:3000` — on first access you'll create your admin
 services:
   pulse-backend:
     build: .
-    image: pulse-backend:1.0.0
+    image: pulse-backend:1.1.0
     container_name: pulse_backend
     pid: host                    # required for DNS wizard (nsenter)
     privileged: true             # required for disk mounting and fstab management
