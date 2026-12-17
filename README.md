@@ -172,7 +172,7 @@ Open `http://<your-server-ip>:3000` — on first access you'll create your admin
 services:
   pulse-backend:
     build: .
-    image: pulse-backend:1.2.0
+    image: pulse-backend:1.2.1
     container_name: pulse_backend
     pid: host                    # required for DNS wizard (nsenter)
     privileged: true             # required for disk mounting and fstab management

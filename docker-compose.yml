@@ -27,7 +27,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: pulse-backend:1.2.0
+    image: pulse-backend:1.2.1
     container_name: pulse_backend
     ports:
       - "80:3000"

@@ -3,6 +3,12 @@
 Cada versão do Pulse tem uma tag `vX.Y.Z` e uma release no GitHub com as notas abaixo.
 Este arquivo também vai dentro da imagem, então a tela **Sobre** mostra as notas mesmo sem internet.
 
+## v1.2.1 — 2026-12-17
+
+### Correções
+
+- **Deploy por tar no Pi.** A extração ainda falhava ao criar pastas novas, porque o tar do Windows grava as pastas sem permissão de escrita. Agora o pacote leva só arquivos (os do git e o `frontend/dist`), e o Pi cria as pastas com as permissões normais.
+
 ## v1.2.0 — 2026-12-17
 
 ### Novidades

@@ -39,7 +39,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: pulse-backend:1.2.0
+    image: pulse-backend:1.2.1
     container_name: pulse_backend
     ports:
       - "3000:3000"
@@ -70,7 +70,15 @@ services:
         rsync -avz --progress --exclude 'node_modules' --exclude '.vite' --exclude '__pycache__' --exclude '*.pyc' --exclude 'data/' --exclude '.git' . "$($Target):$RemoteDir/"
     } else {
         $tmpTar = Join-Path $env:TEMP "pulse_deploy.tar.gz"
-        tar -czf $tmpTar --exclude=node_modules --exclude=.vite --exclude=__pycache__ --exclude=data --exclude=.git --exclude=.claude .
+        # Só arquivos, sem entradas de pasta: o tar do Windows grava as pastas como
+        # r-x e o tar do Pi não conseguiria escrever dentro delas.
+        $fileList = Join-Path $env:TEMP "pulse_deploy_files.txt"
+        $files = @(git ls-files --cached --others --exclude-standard) + @(Get-ChildItem frontend/dist -Recurse -File | Resolve-Path -Relative | ForEach-Object { $_ -replace '\\', '/' -replace '^\./', '' })
+        $files = $files | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) -and $_ -notmatch '^(\.claude|data)/' } | Sort-Object -Unique
+        [IO.File]::WriteAllLines($fileList, [string[]]$files)
+        tar -czf $tmpTar -T $fileList
+        if ($LASTEXITCODE -ne 0) { throw "Falha ao empacotar o Pulse" }
+        Remove-Item -Force $fileList -ErrorAction SilentlyContinue
         scp $tmpTar "$($Target):/tmp/pulse_deploy.tar.gz"
         if ($LASTEXITCODE -ne 0) { throw "Falha ao copiar o pacote para $Target" }
         # O tar do Windows grava as pastas como r-x. Extrair direto por cima falhava
