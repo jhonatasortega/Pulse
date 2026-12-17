@@ -7,7 +7,7 @@ Este arquivo também vai dentro da imagem, então a tela **Sobre** mostra as not
 
 ### Novidades
 
-- **Tela Sobre.** O novo ícone ⓘ no dock, ao lado de Usuários, mostra a versão do Pulse em execução e as notas de cada release, vindas das releases do GitHub. Se houver uma versão mais nova publicada, aparece um aviso. Sem internet, a tela mostra as notas que vieram com a imagem.
+- **Tela Sobre.** O novo botão ⓘ na tela inicial, ao lado de agrupar, filtrar e aparência, abre um painel com a versão do Pulse em execução e as notas de cada release, vindas das releases do GitHub. Se houver uma versão mais nova publicada, aparece um aviso. Sem internet, a tela mostra as notas que vieram com a imagem.
 - **Versão real em `/api/health`.** O endpoint e a documentação da API agora informam a versão instalada (antes, sempre "1.0.0").
 
 ### Correções
