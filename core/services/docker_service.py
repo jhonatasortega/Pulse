@@ -416,8 +416,17 @@ def recreate_container(
 
 def pull_image(image: str) -> dict:
     client = get_client()
-    img = client.images.pull(image)
-    return {"pulled": image, "id": img.short_id}
+    try:
+        img = client.images.pull(image)
+        return {"pulled": image, "id": img.short_id}
+    except docker.errors.APIError as pull_err:
+        # Image built on the Pi itself (docker build) is in no registry: use the local one if present
+        try:
+            img = client.images.get(image)
+        except docker.errors.ImageNotFound:
+            raise pull_err
+        print(f"[DockerService] Pull failed for {image}, using local image")
+        return {"pulled": None, "local": image, "id": img.short_id}
 
 
 def run_container(config: dict) -> dict:
