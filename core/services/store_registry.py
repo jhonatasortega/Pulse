@@ -46,13 +46,6 @@ DEFAULT_STORES = [
         "enabled": True,
     },
     {
-        "id":      "big-bear",
-        "name":    "Big Bear Store",
-        "type":    "zip",
-        "url":     "https://github.com/bigbeartechworld/big-bear-casaos/archive/refs/heads/master.zip",
-        "enabled": True,
-    },
-    {
         "id":      "pentest",
         "name":    "Pentest Tools",
         "type":    "zip",
