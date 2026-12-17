@@ -25,6 +25,7 @@ class SPAStaticFiles(StaticFiles):
 
 from api.routes import containers, apps, metrics, logs, system, groups, storage, files, terminal, users, stores, dns
 from api.auth import verify_key, auth_enabled, setup_required, save_key
+from version import get_version
 
 
 @asynccontextmanager
@@ -51,7 +52,7 @@ def _prewarm_store():
 app = FastAPI(
     title="Pulse",
     description="Self-hosted container management platform",
-    version="1.0.0",
+    version=get_version(),
     lifespan=lifespan,
     dependencies=[Depends(verify_key)],
 )
@@ -81,7 +82,7 @@ app.include_router(dns.router,   prefix="/api/dns",    tags=["dns"])
 
 @app.get("/api/health")
 async def health():
-    return {"status": "ok", "version": "1.0.0"}
+    return {"status": "ok", "version": get_version()}
 
 
 @app.get("/api/auth/status")

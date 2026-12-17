@@ -5,3 +5,4 @@ frontend/.vite
 data/
 .git
 *.md
+!CHANGELOG.md

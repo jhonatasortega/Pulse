@@ -139,6 +139,7 @@ export const api = {
     info: () => request('/system/info'),
     networks: () => request('/system/networks'),
     images: () => request('/system/images'),
+    about: (refresh = false) => request(`/system/about${refresh ? '?refresh=true' : ''}`),
   },
 
   // Groups

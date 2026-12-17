@@ -36,6 +36,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY core/ /app/
 COPY apps/ /app/apps/
 
+# Version + release notes (shown in Configurações > Sobre)
+COPY VERSION CHANGELOG.md /app/
+
 # Copy compiled frontend SPA from Stage 1
 COPY --from=frontend-builder /frontend/dist/ /app/frontend/dist/
 

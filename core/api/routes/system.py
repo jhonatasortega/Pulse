@@ -1,9 +1,85 @@
+import json
 import platform
+import threading
+import time
+import urllib.request
 import docker
 from fastapi import APIRouter, HTTPException
 from services import docker_service
+from version import GITHUB_REPO, REPO_URL, get_version, local_releases, version_key
 
 router = APIRouter()
+
+# Notas de versão vindas das releases do GitHub, com cache em memória.
+# Sem internet, o Pulse mostra as notas do CHANGELOG.md que vem na imagem.
+_RELEASES_TTL_OK = 3600
+_RELEASES_TTL_FAIL = 300
+_releases_cache = {"at": 0.0, "ok": False, "data": None, "error": None}
+_releases_lock = threading.Lock()
+
+
+def _fetch_github_releases() -> list[dict]:
+    req = urllib.request.Request(
+        f"https://api.github.com/repos/{GITHUB_REPO}/releases?per_page=30",
+        headers={"Accept": "application/vnd.github+json", "User-Agent": "Pulse"},
+    )
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        data = json.load(resp)
+    return [
+        {
+            "tag": r.get("tag_name") or "",
+            "name": r.get("name") or r.get("tag_name") or "",
+            "date": (r.get("published_at") or "")[:10],
+            "notes": (r.get("body") or "").strip(),
+            "url": r.get("html_url") or f"{REPO_URL}/releases",
+            "prerelease": bool(r.get("prerelease")),
+        }
+        for r in data
+        if not r.get("draft") and r.get("tag_name")
+    ]
+
+
+def _github_releases(refresh: bool):
+    with _releases_lock:
+        c = _releases_cache
+        ttl = _RELEASES_TTL_OK if c["ok"] else _RELEASES_TTL_FAIL
+        if refresh or c["at"] == 0 or time.time() - c["at"] > ttl:
+            try:
+                c.update(data=_fetch_github_releases(), ok=True, error=None)
+            except Exception as e:  # sem internet, limite da API, etc.
+                c.update(ok=False, error=str(e))
+            c["at"] = time.time()
+        return (c["data"] if c["ok"] else None), c["error"]
+
+
+@router.get("/about")
+def about(refresh: bool = False):
+    version = get_version()
+    current_tag = f"v{version}"
+
+    remote, error = _github_releases(refresh)
+    by_tag = {r["tag"]: r for r in local_releases()}
+    if remote:
+        by_tag.update({r["tag"]: r for r in remote})
+    releases = sorted(by_tag.values(), key=lambda r: version_key(r["tag"]), reverse=True)
+
+    stable = [r for r in releases if not r["prerelease"]]
+    latest = stable[0] if stable else None
+    update_available = bool(
+        remote and latest and version_key(latest["tag"]) > version_key(current_tag)
+    )
+
+    return {
+        "version": version,
+        "current_tag": current_tag,
+        "repo_url": REPO_URL,
+        "releases_url": f"{REPO_URL}/releases",
+        "source": "github" if remote else "local",
+        "error": None if remote else error,
+        "latest_tag": latest["tag"] if latest else None,
+        "update_available": update_available,
+        "releases": releases,
+    }
 
 
 @router.get("/info")
