@@ -1,15 +1,22 @@
 import docker
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
-from typing import Optional
+from typing import List, Optional
 from services import docker_service
 
 router = APIRouter()
 
 
+class VolumeSpec(BaseModel):
+    source: str          # absolute host path (bind mount) or Docker volume name
+    target: str          # absolute path inside the container
+    mode: str = "rw"
+
+
 class RecreateRequest(BaseModel):
     env: dict
     restart_policy: Optional[str] = None
+    volumes: Optional[List[VolumeSpec]] = None  # None keeps the current volumes
 
 
 @router.get("/")
@@ -88,7 +95,8 @@ def get_container_config(name_or_id: str):
 @router.put("/{name_or_id}/config")
 def update_container_config(name_or_id: str, req: RecreateRequest):
     try:
-        return docker_service.recreate_container(name_or_id, req.env, req.restart_policy)
+        volumes = [v.model_dump() for v in req.volumes] if req.volumes is not None else None
+        return docker_service.recreate_container(name_or_id, req.env, req.restart_policy, volumes)
     except docker.errors.NotFound as e:
         raise HTTPException(404, str(e))
     except ValueError as e:

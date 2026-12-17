@@ -9,6 +9,7 @@ import '@xterm/xterm/css/xterm.css'
 import {
   Play, Square, RotateCw, Trash2, FileText, RefreshCw, X,
   ChevronDown, ChevronRight, Settings, Layers, TerminalSquare, Globe, Copy, Check, Loader2, AlertCircle,
+  Folder, FolderOpen, ArrowUp,
 } from 'lucide-react'
 
 // ─── DNS setup wizard ─────────────────────────────────────────────────────────
@@ -226,14 +227,166 @@ function LogsTab({ container }) {
   )
 }
 
+// ─── Folder picker (volumes) ───────────────────────────────────────────────────
+// The file browser shows paths as seen inside the Pulse container (/host/..., /mnt, /app/data...).
+// Docker needs the real path on the Pi, so each root from /files/roots carries its host_path.
+function toHostPath(path, roots) {
+  let best = null
+  for (const r of roots) {
+    const base = r.path.replace(/\/+$/, '')
+    if (path === r.path || path.startsWith(base + '/')) {
+      if (!best || r.path.length > best.path.length) best = r
+    }
+  }
+  if (!best || !best.host_path) return null
+  const rest = path.slice(best.path.replace(/\/+$/, '').length).replace(/^\/+/, '')
+  if (!rest) return best.host_path
+  return best.host_path.replace(/\/+$/, '') + '/' + rest
+}
+
+function rootLabel(path) {
+  if (path === '/host') return 'Raspberry (/)'
+  if (path === '/app/data') return 'Dados do Pulse'
+  return path
+}
+
+// Suggest /data/<folder name> inside the container, avoiding targets already in use
+function suggestTarget(hostPath, rows, skipIndex = -1) {
+  const name = (hostPath.split('/').filter(Boolean).pop() || 'data')
+    .normalize('NFD').replace(/[̀-ͯ]/g, '') // "Família" -> "Familia"
+    .replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'data'
+  const used = new Set(rows.filter((_, i) => i !== skipIndex).map(r => r.target.trim()))
+  let target = `/data/${name}`
+  for (let n = 2; used.has(target); n++) target = `/data/${name}-${n}`
+  return target
+}
+
+const isReadOnlyMode = (mode) => (mode || '').split(',').includes('ro')
+// Swap only the rw/ro part so other flags (e.g. rshared) survive
+const withAccess = (mode, readOnly) => {
+  const rest = (mode || '').split(',').filter(t => t && t !== 'ro' && t !== 'rw')
+  return [readOnly ? 'ro' : 'rw', ...rest].join(',')
+}
+
+function FolderPicker({ onPick, onClose }) {
+  const [roots, setRoots]     = useState([])
+  const [listing, setListing] = useState(null)
+  const [err, setErr]         = useState('')
+  const [loading, setLoading] = useState(true)
+
+  async function open(path) {
+    setLoading(true); setErr('')
+    try {
+      setListing(await api.files.browse(path))
+    } catch (e) {
+      setErr(e.message)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    api.files.roots()
+      .then(r => {
+        setRoots(r)
+        const start = r.find(x => x.path === '/host' && x.host_path) || r.find(x => x.host_path)
+        if (start) open(start.path)
+        else setLoading(false)
+      })
+      .catch(e => { setErr(e.message); setLoading(false) })
+  }, [])
+
+  const pickableRoots = roots.filter(r => r.host_path)
+  const hostPath = listing ? toHostPath(listing.path, roots) : null
+  const dirs = (listing?.entries || []).filter(e => e.type === 'dir')
+
+  return (
+    <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm" onClick={onClose}>
+      <div className="bg-[#13151f] border border-[#2a2d3e] rounded-2xl w-full max-w-lg shadow-2xl flex flex-col max-h-[80vh]"
+        onClick={e => e.stopPropagation()}>
+        <div className="flex items-center justify-between px-5 py-4 border-b border-[#2a2d3e] flex-shrink-0">
+          <div>
+            <p className="text-sm font-semibold text-white">Escolher pasta do Raspberry</p>
+            <p className="text-xs text-[#64748b] mt-0.5">Clique numa pasta para entrar; depois use “Usar esta pasta”.</p>
+          </div>
+          <button onClick={onClose} className="text-[#64748b] hover:text-white"><X size={16} /></button>
+        </div>
+
+        <div className="px-5 pt-3 flex flex-wrap gap-1.5 flex-shrink-0">
+          {pickableRoots.map(r => (
+            <button key={r.path} onClick={() => open(r.path)}
+              className={`text-xs px-2.5 py-1 rounded-lg border ${
+                listing && toHostPath(listing.path, [r]) !== null
+                  ? 'border-[#6366f1] text-white bg-[#6366f1]/10'
+                  : 'border-[#2a2d3e] text-[#94a3b8] hover:text-white'
+              }`}>
+              {rootLabel(r.path)}
+            </button>
+          ))}
+        </div>
+
+        {listing && (
+          <div className="px-5 pt-3 flex items-center gap-1 flex-wrap text-xs flex-shrink-0">
+            {listing.parent && (
+              <button onClick={() => open(listing.parent)} title="Subir um nível"
+                className="text-[#64748b] hover:text-white mr-1"><ArrowUp size={13} /></button>
+            )}
+            {(listing.breadcrumb || []).map((b, i) => (
+              <span key={b.path} className="flex items-center gap-1">
+                {i > 0 && <ChevronRight size={11} className="text-[#475569]" />}
+                <button onClick={() => open(b.path)} className="text-[#94a3b8] hover:text-white font-mono">
+                  {i === 0 ? rootLabel(b.path) : b.name}
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+
+        <div className="flex-1 overflow-auto px-3 py-3 min-h-[12rem]">
+          {loading ? (
+            <p className="text-center text-[#64748b] text-xs py-8 flex items-center justify-center gap-2">
+              <Loader2 size={13} className="animate-spin" /> Carregando...
+            </p>
+          ) : err ? (
+            <p className="text-center text-red-400 text-xs py-8">{err}</p>
+          ) : dirs.length === 0 ? (
+            <p className="text-center text-[#475569] text-xs py-8">Nenhuma subpasta aqui.</p>
+          ) : dirs.map(d => (
+            <button key={d.path} onClick={() => open(d.path)}
+              className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-left text-xs text-[#cbd5e1] hover:bg-[#1e2130]">
+              <Folder size={14} className="text-indigo-400 flex-shrink-0" />
+              <span className="truncate">{d.name}</span>
+            </button>
+          ))}
+        </div>
+
+        <div className="px-5 py-4 border-t border-[#2a2d3e] flex items-center gap-3 flex-shrink-0">
+          <p className="flex-1 min-w-0 text-xs text-[#64748b]">
+            No Raspberry: <span className="font-mono text-[#94a3b8] break-all">{hostPath ?? '—'}</span>
+          </p>
+          <button onClick={onClose} className="px-3 py-2 text-xs text-[#94a3b8] hover:text-white">Cancelar</button>
+          <button onClick={() => hostPath && onPick(hostPath)} disabled={!hostPath || loading}
+            className="px-3 py-2 text-xs bg-[#6366f1] text-white rounded-lg hover:bg-[#4f46e5] disabled:opacity-50">
+            Usar esta pasta
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 // ─── Config tab ────────────────────────────────────────────────────────────────
 function ConfigTab({ container, onSaved }) {
   const [config, setConfig]     = useState(null)
   const [loadErr, setLoadErr]   = useState('')
   const [envRows, setEnvRows]   = useState([])
   const [restart, setRestart]   = useState('unless-stopped')
+  const [volRows, setVolRows]   = useState([])
+  const [volsDirty, setVolsDirty] = useState(false)
+  const [picker, setPicker]     = useState(null) // { index } — index null adds a new volume
   const [saving, setSaving]     = useState(false)
   const isCore = container.labels?.['pulse.core'] === 'true' || container.name === 'pulse_backend'
+  const canEditVolumes = !isCore && auth.isAdmin()
 
   useEffect(() => {
     let cancelled = false
@@ -244,6 +397,8 @@ function ConfigTab({ container, onSaved }) {
         setConfig(cfg)
         setEnvRows(Object.entries(cfg.env || {}).map(([k, v]) => ({ k, v })))
         setRestart(cfg.restart_policy || 'unless-stopped')
+        setVolRows((cfg.volumes || []).map(v => ({ ...v })))
+        setVolsDirty(false)
       })
       .catch(e => { if (!cancelled) setLoadErr(e.message) })
     return () => { cancelled = true }
@@ -253,12 +408,48 @@ function ConfigTab({ container, onSaved }) {
     setEnvRows(rows => rows.map((r, idx) => idx === i ? { ...r, [field]: val } : r))
   }
 
+  function setVol(i, patch) {
+    setVolRows(rows => rows.map((r, idx) => idx === i ? { ...r, ...patch } : r))
+    setVolsDirty(true)
+  }
+
+  function removeVol(i) {
+    setVolRows(rows => rows.filter((_, idx) => idx !== i))
+    setVolsDirty(true)
+  }
+
+  function pickFolder(hostPath) {
+    const index = picker?.index
+    setVolRows(rows => {
+      if (index === null || index === undefined) {
+        return [...rows, { type: 'bind', source: hostPath, target: suggestTarget(hostPath, rows), mode: 'rw' }]
+      }
+      return rows.map((r, idx) => idx === index
+        ? { ...r, type: 'bind', source: hostPath, target: r.target.trim() || suggestTarget(hostPath, rows, idx) }
+        : r)
+    })
+    setVolsDirty(true)
+    setPicker(null)
+  }
+
   async function save() {
+    let volumes
+    if (volsDirty) {
+      volumes = volRows.map(r => ({ source: r.source.trim(), target: r.target.trim(), mode: r.mode || 'rw' }))
+      if (volumes.some(v => !v.source || !v.target)) {
+        alert('Preencha a origem e o caminho no container de todos os volumes.')
+        return
+      }
+      if (volumes.some(v => !v.target.startsWith('/'))) {
+        alert('O caminho no container precisa começar com “/” (ex.: /data/minha-pasta).')
+        return
+      }
+    }
     setSaving(true)
     try {
       const env = {}
       envRows.forEach(({ k, v }) => { if (k.trim()) env[k.trim()] = v })
-      await api.containers.updateConfig(container.id, env, restart)
+      await api.containers.updateConfig(container.id, env, restart, volumes)
       bust('dash_groups', 'store_installed')
       window.dispatchEvent(new Event('pulse-apps-changed'))
       onSaved()
@@ -318,16 +509,72 @@ function ConfigTab({ container, onSaved }) {
           </div>
         </div>
 
-        {config.binds.length > 0 && (
+        {(canEditVolumes || volRows.length > 0) && (
           <div>
-            <label className="text-xs text-[#64748b] uppercase tracking-wider font-medium block mb-2">Volumes</label>
-            <div className="space-y-1">
-              {config.binds.map((b, i) => (
-                <p key={i} className="text-xs text-[#94a3b8] font-mono bg-[#0f1117] border border-[#2a2d3e] rounded px-3 py-1.5 break-all">{b}</p>
-              ))}
+            <div className="flex items-center justify-between mb-2">
+              <label className="text-xs text-[#64748b] uppercase tracking-wider font-medium">Volumes</label>
+              {canEditVolumes && (
+                <button onClick={() => setPicker({ index: null })}
+                  className="text-xs text-indigo-400 hover:text-indigo-300">+ Adicionar volume</button>
+              )}
             </div>
+
+            {canEditVolumes ? (
+              <div className="space-y-2">
+                {volRows.length > 0 && (
+                  <div className="flex gap-2 text-[10px] text-[#475569] uppercase tracking-wider px-1">
+                    <span className="flex-1">Origem no Raspberry</span>
+                    <span className="flex-1">Caminho no container</span>
+                    <span className="w-[4.5rem]">Acesso</span>
+                    <span className="w-5" />
+                  </div>
+                )}
+                {volRows.map((row, i) => (
+                  <div key={i} className="flex gap-2 items-center">
+                    <div className="flex-1 min-w-0 flex items-center bg-[#0f1117] border border-[#2a2d3e] rounded-lg">
+                      <input value={row.source} onChange={e => setVol(i, { source: e.target.value, type: !e.target.value || e.target.value.startsWith('/') ? 'bind' : 'volume' })}
+                        placeholder="/caminho/no/raspberry"
+                        title={row.type === 'volume' ? 'Volume Docker (nome)' : 'Pasta do Raspberry'}
+                        className="flex-1 min-w-0 bg-transparent text-white text-xs px-3 py-2 font-mono outline-none" />
+                      {row.type === 'volume' && (
+                        <span className="text-[10px] text-[#64748b] border border-[#2a2d3e] rounded px-1 mr-1 flex-shrink-0">volume</span>
+                      )}
+                      <button onClick={() => setPicker({ index: i })} title="Escolher pasta"
+                        className="px-2 text-[#64748b] hover:text-indigo-300 flex-shrink-0"><FolderOpen size={14} /></button>
+                    </div>
+                    <input value={row.target} onChange={e => setVol(i, { target: e.target.value })}
+                      placeholder="/data/pasta"
+                      className="flex-1 min-w-0 bg-[#0f1117] border border-[#2a2d3e] text-white text-xs rounded-lg px-3 py-2 font-mono" />
+                    <select value={isReadOnlyMode(row.mode) ? 'ro' : 'rw'}
+                      onChange={e => setVol(i, { mode: withAccess(row.mode, e.target.value === 'ro') })}
+                      className="w-[4.5rem] bg-[#0f1117] border border-[#2a2d3e] text-white text-xs rounded-lg px-2 py-2">
+                      <option value="rw">rw</option>
+                      <option value="ro">ro</option>
+                    </select>
+                    <button onClick={() => removeVol(i)} title="Remover volume"
+                      className="w-5 text-[#64748b] hover:text-red-400"><X size={14} /></button>
+                  </div>
+                ))}
+                {volRows.length === 0 && <p className="text-xs text-[#475569]">Nenhum volume configurado.</p>}
+                {volsDirty && (
+                  <p className="text-[11px] text-[#64748b]">
+                    As mudanças valem ao clicar em “Salvar e Recriar”. Remover um volume só o desmonta: os arquivos continuam no Raspberry.
+                  </p>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-1">
+                {volRows.map((v, i) => (
+                  <p key={i} className="text-xs text-[#94a3b8] font-mono bg-[#0f1117] border border-[#2a2d3e] rounded px-3 py-1.5 break-all">
+                    {v.source}:{v.target}{v.mode && v.mode !== 'rw' ? `:${v.mode}` : ''}
+                  </p>
+                ))}
+              </div>
+            )}
           </div>
         )}
+
+        {picker && <FolderPicker onPick={pickFolder} onClose={() => setPicker(null)} />}
 
         {Object.keys(config.ports).length > 0 && (
           <div>

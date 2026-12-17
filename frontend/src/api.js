@@ -73,10 +73,11 @@ export const api = {
     remove: (id, force = false) => request(`/containers/${encodeURIComponent(id)}?force=${force}`, { method: 'DELETE' }),
     logs: (id, tail = 100) => request(`/logs/${encodeURIComponent(id)}?tail=${tail}`),
     config: (id) => request(`/containers/${encodeURIComponent(id)}/config`),
-    updateConfig: (id, env, restart_policy) =>
+    // volumes: [{ source, target, mode }] replaces the container's volumes; omit to keep them
+    updateConfig: (id, env, restart_policy, volumes) =>
       request(`/containers/${encodeURIComponent(id)}/config`, {
         method: 'PUT',
-        body: JSON.stringify({ env, restart_policy }),
+        body: JSON.stringify(volumes === undefined ? { env, restart_policy } : { env, restart_policy, volumes }),
       }),
   },
 
