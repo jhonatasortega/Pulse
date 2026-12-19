@@ -90,6 +90,12 @@ def list_groups() -> list:
     from . import app_service
     installed_apps = app_service.get_installed_apps()
 
+    # Stacks installed by Pulse: show their app name on the compose group
+    stack_names = {a.get("project"): a.get("name") for a in installed_apps if a.get("kind") == "stack"}
+    for g in groups:
+        if g.get("source") == "compose" and stack_names.get(g["id"]):
+            g["display_name"] = stack_names[g["id"]]
+
     grouped_container_ids = set()
     grouped_names = set()
     for g in groups:
@@ -103,7 +109,7 @@ def list_groups() -> list:
         app_id = app["id"]
         status = app.get("status")
         if status in ("installing", "error"):
-            cname = app.get("container_name") or app.get("name")
+            cname = app.get("container_name") or app.get("project") or app.get("name")
             cid = app.get("container_id")
             if (cname and cname in grouped_names) or (cid and cid in grouped_container_ids):
                 continue

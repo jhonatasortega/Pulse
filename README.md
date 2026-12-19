@@ -185,6 +185,24 @@ The Pi pulls the image without logging in only if the package is public: on GitH
 **Packages > pulse > Package settings > Change visibility > Public** (once, after the first release).
 Set `PULSE_IMAGE_REPO` to use another image.
 
+## Apps with several services (compose stacks)
+
+Some apps need more than one container (for example **Serviços de IA**: the n8n Code Sandbox plus
+SearXNG). Pulse installs them as one app with `docker compose -p <app>`:
+
+- Files live in `data/apps/<app>/`: `docker-compose.yml` and `.env` (mode 600). The state is in
+  `data/apps/<app>.json`. Relative paths such as `./data` resolve to that folder on the Pi.
+- **Secrets are generated at install**: a template lists their names under `stack.secrets`, and any
+  `${VAR}` / `${VAR:?...}` with no default whose name contains KEY, SECRET, TOKEN or PASSWORD gets a
+  random 64-hex value. No secret is ever stored in a template or in the repository.
+- **Configure** on the app opens the saved compose and `.env` for editing; *Salvar e reaplicar*
+  writes both and runs `docker compose up -d --remove-orphans`. Generated secrets are kept (clear one
+  to get a new value).
+- Start/stop/restart act on the whole project; *Atualizar imagem* runs `pull` + `up -d`;
+  *Remover* runs `down` (and `down -v` plus deleting the folder when you choose to erase the data).
+- In **Instalar Manualmente > Colar docker-compose**, a file with more than one service offers
+  *Instalar o compose inteiro*.
+
 ## Configuration
 
 ### docker-compose.yml

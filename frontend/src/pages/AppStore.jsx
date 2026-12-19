@@ -97,6 +97,189 @@ function notifyAppsChanged() {
   window.dispatchEvent(new Event('pulse-apps-changed'))
 }
 
+// Service names of a docker-compose text (keys right under the top-level "services:")
+function composeServiceNames(text) {
+  const names = []
+  let inServices = false
+  let childIndent = -1
+  for (const line of (text || '').split('\n')) {
+    if (!line.trim() || line.trim().startsWith('#')) continue
+    const indent = line.search(/\S/)
+    if (indent === 0) {
+      inServices = /^services:\s*$/.test(line.trim())
+      childIndent = -1
+      continue
+    }
+    if (!inServices) continue
+    if (childIndent < 0) childIndent = indent
+    const m = indent === childIndent && line.trim().match(/^([A-Za-z0-9._-]+):\s*$/)
+    if (m) names.push(m[1])
+  }
+  return names
+}
+
+const SECRET_NAME_RE = /(KEY|SECRET|TOKEN|PASSWORD|PASSWD|PASS)/i
+
+// ─── stack (several services): install from a template ───────────────────────
+function StackInstallForm({ template, onDone, onClose }) {
+  const navigate = useNavigate()
+  const stack = template.stack || {}
+  const secretNames = stack.secrets || []
+  const [env, setEnv] = useState(() => ({ ...(stack.env || {}) }))
+  const [showCompose, setShowCompose] = useState(false)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const services = composeServiceNames(stack.compose)
+
+  async function submit(e) {
+    e.preventDefault(); setLoading(true); setError('')
+    try {
+      await api.apps.install(template.id, env)
+      notifyAppsChanged()
+      onDone()
+      navigate('/')
+    } catch (err) { setError(err.message); setLoading(false) }
+  }
+
+  return (
+    <form onSubmit={submit} className="space-y-4">
+      <p className="text-xs text-[#94a3b8]">
+        {services.length} serviços instalados juntos: <span className="font-mono text-[#cbd5e1]">{services.join(', ')}</span>
+      </p>
+      {Object.keys(env).length > 0 && (
+        <div className="space-y-2">
+          <p className="text-xs text-[#64748b]">Configuração</p>
+          {Object.entries(env).map(([k, v]) => (
+            <div key={k}>
+              <label className="text-xs text-[#94a3b8] font-mono block mb-1">{k}</label>
+              <input value={v} onChange={ev => setEnv(x => ({ ...x, [k]: ev.target.value }))}
+                className="w-full bg-[#0f1117] border border-[#2a2d3e] text-white text-sm rounded-lg px-3 py-2 font-mono" />
+            </div>
+          ))}
+        </div>
+      )}
+      {secretNames.length > 0 && (
+        <div className="bg-[#0f1117] border border-[#2a2d3e] rounded-lg p-3">
+          <p className="text-xs text-[#94a3b8] mb-1">Chaves geradas na instalação (aleatórias, guardadas só no Pi):</p>
+          <p className="text-[11px] font-mono text-indigo-300 break-words">{secretNames.join(' · ')}</p>
+          <p className="text-[11px] text-[#475569] mt-1">Depois você vê e copia em Configurar.</p>
+        </div>
+      )}
+      {stack.notes && <pre className="text-[11px] text-[#94a3b8] whitespace-pre-wrap bg-[#0f1117] border border-[#2a2d3e] rounded-lg p-3">{stack.notes}</pre>}
+      <button type="button" onClick={() => setShowCompose(v => !v)} className="text-xs text-indigo-400 hover:text-indigo-300">
+        {showCompose ? 'Esconder docker-compose' : 'Ver docker-compose'}
+      </button>
+      {showCompose && (
+        <pre className="max-h-64 overflow-auto text-[11px] text-[#cbd5e1] bg-[#0f1117] border border-[#2a2d3e] rounded-lg p-3">{stack.compose}</pre>
+      )}
+      {error && <p className="text-xs text-red-400 whitespace-pre-wrap">{error}</p>}
+      <div className="flex justify-end gap-3">
+        <button type="button" onClick={onClose} className="px-4 py-2 text-sm text-[#94a3b8] hover:text-white">Cancelar</button>
+        <button type="submit" disabled={loading}
+          className="px-4 py-2 text-sm bg-[#6366f1] text-white rounded-lg hover:bg-[#4f46e5] disabled:opacity-50">
+          {loading ? 'Instalando...' : 'Instalar'}
+        </button>
+      </div>
+    </form>
+  )
+}
+
+// ─── stack (several services): edit the saved compose + .env ─────────────────
+function StackEditModal({ installed, onClose, onDone }) {
+  const [compose, setCompose] = useState('')
+  const [rows, setRows]       = useState([])
+  const [secretNames, setSecretNames] = useState([])
+  const [folder, setFolder]   = useState('')
+  const [notes, setNotes]     = useState('')
+  const [shown, setShown]     = useState({})
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving]   = useState(false)
+  const [error, setError]     = useState('')
+
+  useEffect(() => {
+    api.apps.stack(installed.id)
+      .then(d => {
+        setCompose(d.compose || '')
+        setRows(Object.entries(d.env || {}).map(([k, v]) => ({ k, v })))
+        setSecretNames(d.secret_names || [])
+        setFolder(d.folder || '')
+        setNotes(d.notes || '')
+      })
+      .catch(e => setError(e.message))
+      .finally(() => setLoading(false))
+  }, [installed.id])
+
+  const isSecret = (k) => secretNames.includes(k) || SECRET_NAME_RE.test(k)
+
+  async function save() {
+    setSaving(true); setError('')
+    try {
+      const env = {}
+      rows.forEach(({ k, v }) => { if (k.trim()) env[k.trim()] = v })
+      await api.apps.saveStack(installed.id, compose, env)
+      notifyAppsChanged()
+      onDone()
+    } catch (e) { setError(e.message); setSaving(false) }
+  }
+
+  return (
+    <Modal title={`Configurar ${installed.name || installed.id}`} onClose={onClose} wide>
+      {loading ? <p className="text-sm text-[#64748b] py-6 text-center">Carregando...</p> : (
+        <div className="space-y-4">
+          <p className="text-[11px] text-[#64748b]">
+            Arquivos guardados pelo Pulse em <span className="font-mono text-[#94a3b8]">{folder}</span> (docker-compose.yml e .env).
+            Ao salvar, o Pulse reaplica o app inteiro com <span className="font-mono">docker compose up -d</span>.
+          </p>
+          {notes && <pre className="text-[11px] text-[#94a3b8] whitespace-pre-wrap bg-[#0f1117] border border-[#2a2d3e] rounded-lg p-3">{notes}</pre>}
+          <div>
+            <div className="flex items-center justify-between mb-2">
+              <label className="text-xs text-[#64748b] uppercase tracking-wider font-medium">Variáveis (.env)</label>
+              <button onClick={() => setRows(r => [...r, { k: '', v: '' }])} className="text-xs text-indigo-400 hover:text-indigo-300">+ Adicionar</button>
+            </div>
+            <div className="space-y-2">
+              {rows.map((row, i) => {
+                const secret = isSecret(row.k)
+                return (
+                  <div key={i} className="flex gap-2 items-center">
+                    <input value={row.k} onChange={e => setRows(r => r.map((x, j) => j === i ? { ...x, k: e.target.value } : x))}
+                      className="w-56 bg-[#0f1117] border border-[#2a2d3e] text-white text-xs rounded-lg px-3 py-2 font-mono" />
+                    <input type={secret && !shown[i] ? 'password' : 'text'} value={row.v}
+                      onChange={e => setRows(r => r.map((x, j) => j === i ? { ...x, v: e.target.value } : x))}
+                      placeholder={secret ? 'vazio = gerar uma nova' : ''}
+                      className="flex-1 min-w-0 bg-[#0f1117] border border-[#2a2d3e] text-white text-xs rounded-lg px-3 py-2 font-mono" />
+                    {secret && (
+                      <button onClick={() => setShown(s => ({ ...s, [i]: !s[i] }))} className="text-[11px] text-[#64748b] hover:text-white w-12">
+                        {shown[i] ? 'ocultar' : 'mostrar'}
+                      </button>
+                    )}
+                    <button onClick={() => setRows(r => r.filter((_, j) => j !== i))} className="text-[#64748b] hover:text-red-400 px-1"><X size={14} /></button>
+                  </div>
+                )
+              })}
+              {secretNames.length > 0 && (
+                <p className="text-[11px] text-[#475569]">As chaves geradas na instalação continuam as mesmas ao salvar. Apague o valor de uma para o Pulse gerar outra.</p>
+              )}
+            </div>
+          </div>
+          <div>
+            <label className="text-xs text-[#64748b] uppercase tracking-wider font-medium block mb-2">docker-compose.yml</label>
+            <textarea value={compose} onChange={e => setCompose(e.target.value)} rows={18} spellCheck={false}
+              className="w-full bg-[#0f1117] border border-[#2a2d3e] text-white text-xs font-mono rounded-lg px-3 py-3 focus:outline-none focus:border-[#6366f1]" />
+          </div>
+          {error && <p className="text-xs text-red-400 whitespace-pre-wrap">{error}</p>}
+          <div className="flex justify-end gap-3">
+            <button onClick={onClose} className="px-4 py-2 text-sm text-[#94a3b8] hover:text-white">Cancelar</button>
+            <button onClick={save} disabled={saving || !compose.trim()}
+              className="px-4 py-2 text-sm bg-[#6366f1] text-white rounded-lg hover:bg-[#4f46e5] disabled:opacity-50">
+              {saving ? 'Salvando...' : 'Salvar e reaplicar'}
+            </button>
+          </div>
+        </div>
+      )}
+    </Modal>
+  )
+}
+
 // ─── install modal (template-based) ──────────────────────────────────────────
 function InstallModal({ template, onClose, onDone }) {
   const navigate = useNavigate()
@@ -151,6 +334,14 @@ function InstallModal({ template, onClose, onDone }) {
       onDone()
       navigate('/')
     } catch (err) { setError(err.message); setLoading(false) }
+  }
+
+  if (template.stack) {
+    return (
+      <Modal title={`Instalar ${template.name}`} onClose={onClose} wide>
+        <StackInstallForm template={template} onDone={onDone} onClose={onClose} />
+      </Modal>
+    )
   }
 
   return (
@@ -512,6 +703,27 @@ function ManualInstallModal({ onClose, onDone }) {
 
   function setF(k, v) { setForm(f => ({ ...f, [k]: v })) }
 
+  const composeServices = useMemo(() => composeServiceNames(composeText), [composeText])
+  // ${VAR} / ${VAR:?msg} with no default whose name looks like a secret: Pulse generates them
+  const composeSecrets = useMemo(() => {
+    const found = []
+    for (const m of composeText.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?::?\?[^}]*)?\}/g)) {
+      if (SECRET_NAME_RE.test(m[1]) && !found.includes(m[1])) found.push(m[1])
+    }
+    return found
+  }, [composeText])
+  const [stackName, setStackName] = useState('')
+
+  async function installWholeCompose() {
+    setLoading(true); setError('')
+    try {
+      await api.apps.installStack({ name: stackName.trim(), compose: composeText, icon_url: form.icon_url || '' })
+      notifyAppsChanged()
+      onDone()
+      navigate('/')
+    } catch (err) { setError(err.message); setLoading(false) }
+  }
+
   function toggleExtra(name) {
     setExtraNetworks(list => list.includes(name) ? list.filter(n => n !== name) : [...list, name])
   }
@@ -601,6 +813,26 @@ function ManualInstallModal({ onClose, onDone }) {
             className="w-full py-2.5 bg-[#6366f1] text-white rounded-lg text-sm font-medium hover:bg-[#4f46e5] disabled:opacity-40">
             Importar e preencher formulário →
           </button>
+          {composeServices.length > 1 && (
+            <div className="border border-indigo-500/30 bg-indigo-500/5 rounded-xl p-3 space-y-2">
+              <p className="text-xs text-indigo-200">
+                Este compose tem {composeServices.length} serviços ({composeServices.join(', ')}). O formulário instala só um.
+                Para subir todos juntos, como um app só:
+              </p>
+              <input value={stackName} onChange={e => setStackName(e.target.value)} placeholder="Nome do app (ex.: Serviços de IA)"
+                className="w-full bg-[#0f1117] border border-[#2a2d3e] text-white text-sm rounded-lg px-3 py-2" />
+              {composeSecrets.length > 0 && (
+                <p className="text-[11px] text-[#94a3b8]">
+                  Vou gerar valores aleatórios para: <span className="font-mono text-indigo-300">{composeSecrets.join(', ')}</span>
+                </p>
+              )}
+              <button type="button" onClick={installWholeCompose} disabled={loading || !stackName.trim()}
+                className="w-full py-2 bg-[#2a2d3e] text-white rounded-lg text-sm hover:bg-[#3a3d4e] disabled:opacity-40">
+                {loading ? 'Instalando...' : `Instalar o compose inteiro (${composeServices.length} serviços)`}
+              </button>
+              {error && <p className="text-xs text-red-400 whitespace-pre-wrap">{error}</p>}
+            </div>
+          )}
         </div>
       ) : (
         <form onSubmit={submit} className="space-y-5">
@@ -881,7 +1113,7 @@ function StoreManagerModal({ onClose, onRefresh }) {
 function AppCard({ template, installed, onInstall, onUninstall, onStart, onStop, onUpdate, onConfigure, busy }) {
   const isInstalled = !!installed
   const status = installed?.status
-  const isInstalling = status === 'installing'
+  const isInstalling = status === 'installing' || status === 'updating'
   const isError = status === 'error'
   const storeName = template.store_name || template.source || template.category || 'local'
 
@@ -925,7 +1157,7 @@ function AppCard({ template, installed, onInstall, onUninstall, onStart, onStop,
             </button>
           ) : isInstalling ? (
             <span className="flex items-center gap-1.5 px-3 py-1.5 bg-indigo-500/15 text-indigo-300 text-xs rounded-lg">
-              <Loader2 size={12} className="animate-spin" />Instalando...
+              <Loader2 size={12} className="animate-spin" />{status === 'updating' ? 'Aplicando...' : 'Instalando...'}
             </span>
           ) : isError ? (
             <>
@@ -1045,7 +1277,7 @@ export default function AppStore() {
   }, [])
 
   // Auto-poll while any app is installing
-  const hasInstalling = Object.values(installed).some(a => a.status === 'installing')
+  const hasInstalling = Object.values(installed).some(a => a.status === 'installing' || a.status === 'updating')
   useEffect(() => {
     if (!hasInstalling) return
     const timer = setInterval(() => {
@@ -1111,7 +1343,9 @@ export default function AppStore() {
         .map(a => a.template || {
           id: a.id,
           name: a.name || a.id,
-          description: a.config?.image ? `Container customizado (${a.config.image})` : 'App instalado manualmente',
+          description: a.kind === 'stack'
+            ? `App de vários serviços (docker compose -p ${a.project || a.id})`
+            : a.config?.image ? `Container customizado (${a.config.image})` : 'App instalado manualmente',
           version: a.version || 'latest',
           category: 'custom',
           source: 'custom',
@@ -1215,10 +1449,13 @@ export default function AppStore() {
         <InstallModal template={installModal} onClose={() => setInstallModal(null)}
           onDone={() => { setInstallModal(null); load(false, true) }} />
       )}
-      {configModal && (
+      {configModal && (configModal.kind === 'stack' ? (
+        <StackEditModal installed={configModal} onClose={() => setConfigModal(null)}
+          onDone={() => { setConfigModal(null); load(false, true) }} />
+      ) : (
         <ReconfigureModal installed={configModal} onClose={() => setConfigModal(null)}
           onDone={() => { setConfigModal(null); load(false, true) }} />
-      )}
+      ))}
       {manualInstallOpen && (
         <ManualInstallModal onClose={() => setManualInstallOpen(false)}
           onDone={() => { setManualInstallOpen(false); load(false, true) }} />

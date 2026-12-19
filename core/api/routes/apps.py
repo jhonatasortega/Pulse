@@ -1,11 +1,12 @@
 import hashlib
 import json
-from fastapi import APIRouter, HTTPException, BackgroundTasks, Request
+from fastapi import APIRouter, HTTPException, BackgroundTasks, Depends, Request
 from fastapi.responses import Response
 from pydantic import BaseModel
 import re
 from typing import Optional, List
-from services import app_service, docker_service, store_service
+from api.auth import require_admin
+from services import app_service, docker_service, stack_service, store_service
 
 router = APIRouter()
 
@@ -63,7 +64,26 @@ class CustomInstallRequest(BaseModel):
     app_id: Optional[str] = None
 
 
+class StackInstallRequest(BaseModel):
+    name: str
+    compose: str                      # full docker-compose.yml (all services)
+    app_id: Optional[str] = None
+    icon_url: str = ""
+    env: Optional[dict] = {}          # values for the .env; secret-like ${VARS} left empty are generated
+
+
+class StackEditRequest(BaseModel):
+    compose: str
+    env: dict = {}
+
+
+def _is_stack(app: Optional[dict]) -> bool:
+    return bool(app) and app.get("kind") == "stack"
+
+
 def _enrich_app_status(app: dict) -> dict:
+    if _is_stack(app):
+        return stack_service.enrich_status(app)
     current_status = app.get("status", "")
     cname = app.get("container_name")
     if not cname:
@@ -138,6 +158,11 @@ def install_app(app_id: str, req: InstallRequest, background_tasks: BackgroundTa
             if enriched.get("status") not in ("error", "missing"):
                 raise HTTPException(400, f"App '{app_id}' is already installed")
 
+        if template.get("stack"):
+            if existing and existing.get("kind") == "stack":
+                app_service.delete_app_state(app_id)
+            return stack_service.install_template_stack(template, req.env_overrides or {})
+
         cname = app_service.container_name_for(template)
         state = {
             "id": app_id,
@@ -178,6 +203,8 @@ def install_app(app_id: str, req: InstallRequest, background_tasks: BackgroundTa
 @router.delete("/uninstall/{app_id}")
 def uninstall_app(app_id: str, remove_data: bool = False):
     try:
+        if _is_stack(app_service.get_installed_app(app_id)):
+            return stack_service.uninstall_stack(app_id, remove_data=remove_data)
         return app_service.uninstall_app(app_id, remove_data=remove_data)
     except ValueError as e:
         raise HTTPException(400, str(e))
@@ -188,6 +215,13 @@ def uninstall_app(app_id: str, remove_data: bool = False):
 @router.post("/installed/{app_id}/start")
 def start_app(app_id: str):
     app = app_service.get_installed_app(app_id)
+    if _is_stack(app):
+        try:
+            return stack_service.stack_action(app_id, "start")
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        except Exception as e:
+            raise HTTPException(500, str(e))
     if not app or not app.get("container_name"):
         raise HTTPException(404, f"App '{app_id}' not installed")
     try:
@@ -199,6 +233,13 @@ def start_app(app_id: str):
 @router.post("/installed/{app_id}/stop")
 def stop_app(app_id: str):
     app = app_service.get_installed_app(app_id)
+    if _is_stack(app):
+        try:
+            return stack_service.stack_action(app_id, "stop")
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        except Exception as e:
+            raise HTTPException(500, str(e))
     if not app or not app.get("container_name"):
         raise HTTPException(404, f"App '{app_id}' not installed")
     try:
@@ -212,6 +253,13 @@ def stop_app(app_id: str):
 @router.post("/installed/{app_id}/restart")
 def restart_app(app_id: str):
     app = app_service.get_installed_app(app_id)
+    if _is_stack(app):
+        try:
+            return stack_service.stack_action(app_id, "restart")
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        except Exception as e:
+            raise HTTPException(500, str(e))
     if not app or not app.get("container_name"):
         raise HTTPException(404, f"App '{app_id}' not installed")
     try:
@@ -226,6 +274,8 @@ def restart_app(app_id: str):
 def update_app(app_id: str):
     """Pull latest image and recreate container with same config."""
     try:
+        if _is_stack(app_service.get_installed_app(app_id)):
+            return stack_service.update_stack(app_id)
         return app_service.update_app(app_id)
     except ValueError as e:
         raise HTTPException(400, str(e))
@@ -395,6 +445,44 @@ def reconfigure_app(app_id: str, req: ReconfigureRequest):
     """Update env vars / restart policy and recreate container."""
     try:
         return app_service.reconfigure_app(app_id, req.env, req.restart_policy)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        raise HTTPException(500, str(e))
+
+
+@router.post("/stacks", dependencies=[Depends(require_admin)])
+def install_stack(req: StackInstallRequest):
+    """Install a whole docker-compose (every service) as one app, with docker compose -p."""
+    name = req.name.strip()
+    if not name:
+        raise HTTPException(400, "Informe o nome do app")
+    slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "stack"
+    app_id = (req.app_id or "").strip().lower() or slug
+    try:
+        return stack_service.install_stack(
+            app_id, name=name, compose_text=req.compose, env=req.env or {}, icon_url=req.icon_url,
+        )
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        raise HTTPException(500, str(e))
+
+
+@router.get("/installed/{app_id}/stack", dependencies=[Depends(require_admin)])
+def get_stack(app_id: str):
+    """The stack's saved docker-compose.yml and .env (secrets included; admin screen)."""
+    try:
+        return stack_service.get_stack_files(app_id)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+
+
+@router.put("/installed/{app_id}/stack", dependencies=[Depends(require_admin)])
+def edit_stack(app_id: str, req: StackEditRequest):
+    """Save the edited compose/.env and re-apply the whole stack (docker compose up -d)."""
+    try:
+        return stack_service.save_stack_files(app_id, req.compose, req.env or {})
     except ValueError as e:
         raise HTTPException(400, str(e))
     except Exception as e:

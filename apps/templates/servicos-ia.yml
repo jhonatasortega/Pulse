@@ -1,0 +1,133 @@
+id: servicos-ia
+name: Serviços de IA
+description: Code Sandbox do n8n (roda código isolado para agentes) e SearXNG (busca na web em JSON). Ficam na rede pulse_default, sem portas expostas, para outros apps usarem pelo nome.
+version: "1.19.0"
+category: tools
+icon: 🤖
+
+# App de vários serviços: o Pulse guarda este compose e um .env em data/apps/servicos-ia/,
+# gera os segredos abaixo na instalação e sobe tudo com docker compose -p servicos-ia.
+stack:
+  secrets:
+    - SANDBOX_API_KEYS
+    - SANDBOX_REGISTRATION_TOKEN
+    - SANDBOX_RUNNER_KEY
+    - SANDBOX_SIGNING_KEY
+    - SEARXNG_SECRET
+  env:
+    REDE: pulse_default
+    SANDBOX_VERSION: "1.19.0"
+    SANDBOX_MEMORIA_MB: "256"
+    SANDBOX_MAX: "2"
+  notes: |
+    Outros apps na rede pulse_default usam:
+    - Sandbox: http://sandbox-api:8080 (chave = SANDBOX_API_KEYS, em Configurar)
+    - SearXNG: http://searxng:8080 (sem chave; formato JSON ligado)
+    Não renomeie sandbox-api e sandbox-runner-1: os certificados usam esses nomes.
+  compose: |
+    # Code Sandbox do n8n + SearXNG. Os segredos vêm do .env gerado pelo Pulse.
+    x-sandbox-env: &sandbox-env
+      SANDBOX_API_KEYS: ${SANDBOX_API_KEYS:?gerada pelo Pulse}
+      SANDBOX_API_RUNNER_REGISTRATION_TOKEN: ${SANDBOX_REGISTRATION_TOKEN:?gerada pelo Pulse}
+      SANDBOX_RUNNER_REGISTRATION_TOKEN: ${SANDBOX_REGISTRATION_TOKEN:?gerada pelo Pulse}
+      SANDBOX_RUNNER_API_KEYS: ${SANDBOX_RUNNER_KEY:?gerada pelo Pulse}
+      SANDBOX_API_RUNNER_API_KEY: ${SANDBOX_RUNNER_KEY:?gerada pelo Pulse}
+      SANDBOX_API_VOLUME_LOCAL_SIGNING_KEY: ${SANDBOX_SIGNING_KEY:?gerada pelo Pulse}
+
+    networks:
+      default:
+        name: ${REDE:-pulse_default}
+        external: true
+
+    volumes:
+      sandbox-tls:
+      sandbox-api-data:
+
+    configs:
+      searxng-settings:
+        content: |
+          use_default_settings: true
+          search:
+            formats:
+              - html
+              - json
+
+    services:
+      sandbox-certs:
+        image: ghcr.io/n8n-io/n8n-sandbox-service-api:${SANDBOX_VERSION:-1.19.0}
+        user: '0:0'
+        entrypoint: ['sh', '-c']
+        command:
+          - >
+            bootstrap-mtls.sh --out-dir /tls --api-san sandbox-api
+            --control-san-prefix sandbox-runner --world-readable &&
+            chown -R sandbox-api:sandbox-api /tls/api && chmod -R a+rX /tls
+        environment:
+          NUM_RUNNERS: '1'
+        volumes:
+          - sandbox-tls:/tls
+
+      sandbox-api:
+        image: ghcr.io/n8n-io/n8n-sandbox-service-api:${SANDBOX_VERSION:-1.19.0}
+        restart: unless-stopped
+        depends_on:
+          sandbox-certs:
+            condition: service_completed_successfully
+        environment:
+          <<: *sandbox-env
+          SANDBOX_API_GRPC_TLS_CERT_FILE: /tls/api/grpc-server.crt
+          SANDBOX_API_GRPC_TLS_KEY_FILE: /tls/api/grpc-server.key
+          SANDBOX_API_GRPC_TLS_CLIENT_CA_FILE: /tls/api/ca.crt
+          SANDBOX_API_RUNNER_CONTROL_GRPC_TLS_CA_FILE: /tls/api/ca.crt
+          SANDBOX_API_RUNNER_CONTROL_GRPC_TLS_CERT_FILE: /tls/api/control-grpc-api-client.crt
+          SANDBOX_API_RUNNER_CONTROL_GRPC_TLS_KEY_FILE: /tls/api/control-grpc-api-client.key
+          SANDBOX_API_RUNNER_CONTROL_GRPC_TLS_SERVER_NAME: sandbox-runner-1
+          SANDBOX_API_VOLUME_STORE: local
+          SANDBOX_API_VOLUME_LOCAL_LISTEN_ADDR: ':8443'
+          SANDBOX_API_VOLUME_LOCAL_URL: https://sandbox-api:8443
+        volumes:
+          - sandbox-tls:/tls:ro
+          - sandbox-api-data:/var/lib/n8n-sandbox-api
+        healthcheck:
+          test: ['CMD', 'wget', '-qO-', 'http://localhost:8080/healthz']
+          interval: 5s
+          timeout: 3s
+          retries: 5
+          start_period: 10s
+
+      sandbox-runner-1:
+        image: ghcr.io/n8n-io/n8n-sandbox-service-runner-dind:${SANDBOX_VERSION:-1.19.0}
+        restart: unless-stopped
+        privileged: true   # Docker dentro do Docker; nunca expor portas deste
+        depends_on:
+          sandbox-api:
+            condition: service_healthy
+        environment:
+          <<: *sandbox-env
+          SANDBOX_RUNNER_API_GRPC_ADDR: sandbox-api:9090
+          SANDBOX_RUNNER_HTTP_BASE_URL: https://sandbox-runner-1:8080
+          SANDBOX_RUNNER_CONTROL_GRPC_LISTEN_ADDR: ':9091'
+          SANDBOX_RUNNER_CONTROL_GRPC_ADVERTISE_ADDR: sandbox-runner-1:9091
+          SANDBOX_RUNNER_ID: runner-1
+          SANDBOX_RUNNER_DOCKER_SANDBOX_IMAGE: ghcr.io/n8n-io/n8n-sandbox-service-sandbox:${SANDBOX_VERSION:-1.19.0}
+          SANDBOX_RUNNER_REGISTRATION_GRPC_CA_FILE: /tls/runner/ca.crt
+          SANDBOX_RUNNER_REGISTRATION_GRPC_CERT_FILE: /tls/runner/grpc-client.crt
+          SANDBOX_RUNNER_REGISTRATION_GRPC_KEY_FILE: /tls/runner/grpc-client.key
+          SANDBOX_RUNNER_REGISTRATION_GRPC_SERVER_NAME: sandbox-api
+          SANDBOX_RUNNER_CONTROL_GRPC_TLS_CERT_FILE: /tls/runner/control-grpc-server.crt
+          SANDBOX_RUNNER_CONTROL_GRPC_TLS_KEY_FILE: /tls/runner/control-grpc-server.key
+          SANDBOX_RUNNER_CONTROL_GRPC_TLS_CLIENT_CA_FILE: /tls/runner/ca.crt
+          SANDBOX_RUNNER_VOLUME_CACHE_MAX_BYTES: '2147483648'   # 2 GB de cache
+          SANDBOX_RUNNER_DEFAULT_MEMORY_MB: ${SANDBOX_MEMORIA_MB:-256}
+          SANDBOX_RUNNER_CAPACITY_TOTAL: ${SANDBOX_MAX:-2}
+        volumes:
+          - sandbox-tls:/tls:ro
+
+      searxng:
+        image: ghcr.io/searxng/searxng:latest
+        restart: unless-stopped
+        environment:
+          SEARXNG_SECRET: ${SEARXNG_SECRET:?gerada pelo Pulse}
+        configs:
+          - source: searxng-settings
+            target: /etc/searxng/settings.yml

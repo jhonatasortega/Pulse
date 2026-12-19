@@ -122,6 +122,15 @@ export const api = {
         method: 'PUT',
         body: JSON.stringify({ env, restart_policy }),
       }),
+    // Apps with several services (docker compose -p): compose + .env kept by Pulse
+    installStack: (payload) =>
+      request('/apps/stacks', { method: 'POST', body: JSON.stringify(payload) }),
+    stack: (id) => request(`/apps/installed/${encodeURIComponent(id)}/stack`),
+    saveStack: (id, compose, env) =>
+      request(`/apps/installed/${encodeURIComponent(id)}/stack`, {
+        method: 'PUT',
+        body: JSON.stringify({ compose, env }),
+      }),
     customInstall: (config) =>
       request('/apps/custom-install', {
         method: 'POST',
