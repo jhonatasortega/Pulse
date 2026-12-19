@@ -3,6 +3,13 @@
 Cada versão do Pulse tem uma tag `vX.Y.Z` e uma release no GitHub com as notas abaixo.
 Este arquivo também vai dentro da imagem, então a tela **Sobre** mostra as notas mesmo sem internet.
 
+## v1.3.1 — 2026-12-19
+
+### Correções
+
+- **O HD externo não some mais quando o Pulse reinicia ou atualiza.** Um disco NTFS montado pelo Pulse dependia de um processo que morria junto com o container do Pulse, então recriar o container (atualizar, fazer deploy ou reiniciar) derrubava a montagem e o disco sumia da lista. Agora a montagem é feita pelo sistema do Pi e continua de pé. Ao iniciar, o Pulse também monta de novo os discos do `/etc/fstab` em `/mnt` ou `/media` que estão ligados mas pararam de funcionar, então os discos montados em versões anteriores voltam sozinhos.
+- **`docker compose up --build` não falha mais com "permission denied"** por causa de dados de apps guardados dentro da pasta do Pulse (como uma pasta de banco de dados em `apps/`). Só o que a imagem usa entra no build.
+
 ## v1.3.0 — 2026-12-19
 
 ### Novidades

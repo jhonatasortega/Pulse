@@ -22,3 +22,7 @@ Thumbs.db
 
 # Logs
 *.log
+
+# App data kept inside the Pulse folder (only the built-in templates are part of the repo)
+apps/*
+!apps/templates/

@@ -39,7 +39,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 # Copy backend source & built-in templates
 COPY core/ /app/
-COPY apps/ /app/apps/
+COPY apps/templates/ /app/apps/templates/
 
 # Version + release notes (shown in Configurações > Sobre)
 COPY VERSION CHANGELOG.md /app/

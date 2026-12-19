@@ -1,8 +1,21 @@
+# Only what the Dockerfile copies goes into the build context. Everything else in the Pulse
+# folder stays out, including data that apps keep under apps/ on the Pi (for example a
+# database folder owned by another user, which made `docker compose up --build` fail with
+# "permission denied").
+*
+!core
+!frontend
+!apps
+!docker
+!VERSION
+!CHANGELOG.md
+
+# Inside apps/, only the built-in templates
+apps/*
+!apps/templates
+
+# Never needed in the image
 frontend/node_modules
 frontend/.vite
 **/__pycache__
 **/*.pyc
-data/
-.git
-*.md
-!CHANGELOG.md
