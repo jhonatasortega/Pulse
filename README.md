@@ -164,6 +164,22 @@ Open `http://<your-server-ip>:3000` — on first access you'll create your admin
 
 ---
 
+## Updating Pulse from the app
+
+Each published GitHub Release builds and publishes a multi-arch image (arm64 + amd64) to
+`ghcr.io/jhonatasortega/pulse:<version>` and `:latest` (workflow `.github/workflows/release.yml`).
+The release tag must be `vX.Y.Z` and match the `VERSION` file.
+
+When a newer release exists, the **Sobre** panel shows **Atualizar para vX.Y.Z** (admins only).
+Pulse pulls the image while it keeps running, then a short-lived `pulse_updater` container swaps
+the `pulse_backend` container for one on the new image, keeping volumes, ports, networks,
+environment and labels. If the new Pulse does not answer `/api/health` within 3 minutes, the old
+container is put back. Progress is kept in `data/update/status.json`.
+
+The Pi pulls the image without logging in only if the package is public: on GitHub, open
+**Packages > pulse > Package settings > Change visibility > Public** (once, after the first release).
+Set `PULSE_IMAGE_REPO` to use another image.
+
 ## Configuration
 
 ### docker-compose.yml

@@ -4,8 +4,10 @@ import threading
 import time
 import urllib.request
 import docker
-from fastapi import APIRouter, HTTPException
-from services import docker_service
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+from api.auth import require_admin
+from services import docker_service, self_update
 from version import GITHUB_REPO, REPO_URL, get_version, local_releases, version_key
 
 router = APIRouter()
@@ -141,5 +143,26 @@ def list_images():
             }
             for img in images
         ]
+    except Exception as e:
+        raise HTTPException(500, str(e))
+
+
+class UpdateRequest(BaseModel):
+    version: str  # e.g. "1.3.0" (the release tag without the v)
+
+
+@router.get("/update")
+def update_status():
+    """Installed version and progress of an update started from the app."""
+    return self_update.get_status()
+
+
+@router.post("/update", dependencies=[Depends(require_admin)])
+def start_update(req: UpdateRequest):
+    """Pull ghcr.io/<repo>:<version> and swap the Pulse container (rolls back if it fails)."""
+    try:
+        return self_update.start_update(req.version)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
     except Exception as e:
         raise HTTPException(500, str(e))
