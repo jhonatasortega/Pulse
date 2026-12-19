@@ -1,5 +1,8 @@
 # ─── Stage 1: Build React frontend (uses pre-built dist if synced, else builds) ─
-FROM node:20-alpine AS frontend-builder
+# Runs on the machine doing the build (its output is plain static files). Building it under
+# QEMU for arm64 crashed node with "Illegal instruction" in CI; the Pi (Docker with BuildKit)
+# builds natively either way.
+FROM --platform=$BUILDPLATFORM node:20-alpine AS frontend-builder
 WORKDIR /frontend
 ENV NODE_OPTIONS="--max-old-space-size=512"
 COPY frontend/ ./
