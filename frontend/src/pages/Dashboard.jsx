@@ -149,11 +149,11 @@ const GRADIENT_PRESETS = [
   { label: 'Crepúsculo', value: 'linear-gradient(135deg,#1a0533,#2d0d43,#0a1628)' },
 ]
 
+// Wallpapers made for Pulse and served by Pulse itself (frontend/public/wallpapers), so they
+// work offline and carry no third-party licence questions
 const IMAGE_PRESETS = [
-  { label: 'Nebulosa', url: 'https://images6.alphacoders.com/109/thumb-1920-1096452.jpg' },
-  { label: 'Floresta', url: 'https://th.bing.com/th/id/R.c4948d8a07e11b9c9b01a274a515adb1?rik=PmbX6HqLAhE83A&pid=ImgRaw&r=0' },
-  { label: 'Pôr do sol', url: 'https://www.xtrafondos.com/wallpapers/pinos-y-montanas-al-atardecer-5146.jpg' },
-  { label: 'Paisagem', url: 'https://images8.alphacoders.com/984/thumb-1920-984617.jpg' },
+  { label: 'Silent Moon', url: '/wallpapers/silent-moon.jpg' },
+  { label: 'Vallerian',   url: '/wallpapers/vallerian.jpg' },
 ]
 
 function WallpaperPanel({ onClose }) {
