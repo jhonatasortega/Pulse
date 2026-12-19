@@ -11,6 +11,7 @@ import {
   ChevronDown, ChevronRight, Settings, Layers, TerminalSquare, Globe, Copy, Check, Loader2, AlertCircle,
   Folder, FolderOpen, ArrowUp, Network, Image as ImageIcon, Upload,
 } from 'lucide-react'
+import { confirmAction, showError } from '../components/Feedback'
 
 // ─── DNS setup wizard ─────────────────────────────────────────────────────────
 function DnsSetupModal({ onClose }) {
@@ -430,7 +431,7 @@ function NetworksSection({ container }) {
               )}
               {editable && info.networks.length > 1 && (
                 <button disabled={busy} title="Sair desta rede"
-                  onClick={() => { if (confirm(`Tirar ${container.name} da rede ${n.name}?`)) run(() => api.containers.disconnectNetwork(container.id, n.name)) }}
+                  onClick={async () => { if (await confirmAction({ title: `Tirar ${container.name} da rede ${n.name}?`, message: 'O container deixa de achar os outros dessa rede pelo nome.', confirmLabel: 'Tirar da rede', danger: true })) run(() => api.containers.disconnectNetwork(container.id, n.name)) }}
                   className="text-[#64748b] hover:text-red-400 disabled:opacity-40"><X size={13} /></button>
               )}
             </div>
@@ -572,6 +573,7 @@ function ConfigTab({ container, onSaved }) {
   const [volsDirty, setVolsDirty] = useState(false)
   const [picker, setPicker]     = useState(null) // { index } — index null adds a new volume
   const [saving, setSaving]     = useState(false)
+  const [saveError, setSaveError] = useState('')
   const isCore = container.labels?.['pulse.core'] === 'true' || container.name === 'pulse_backend'
   const canEditVolumes = !isCore && auth.isAdmin()
 
@@ -620,15 +622,16 @@ function ConfigTab({ container, onSaved }) {
   }
 
   async function save() {
+    setSaveError('')
     let volumes
     if (volsDirty) {
       volumes = volRows.map(r => ({ source: r.source.trim(), target: r.target.trim(), mode: r.mode || 'rw' }))
       if (volumes.some(v => !v.source || !v.target)) {
-        alert('Preencha a origem e o caminho no container de todos os volumes.')
+        setSaveError('Preencha a origem e o caminho no container de todos os volumes.')
         return
       }
       if (volumes.some(v => !v.target.startsWith('/'))) {
-        alert('O caminho no container precisa começar com “/” (ex.: /data/minha-pasta).')
+        setSaveError('O caminho no container precisa começar com “/” (ex.: /data/minha-pasta).')
         return
       }
     }
@@ -641,7 +644,7 @@ function ConfigTab({ container, onSaved }) {
       window.dispatchEvent(new Event('pulse-apps-changed'))
       onSaved()
     } catch (e) {
-      alert(e.message)
+      setSaveError(e.message)
     } finally {
       setSaving(false)
     }
@@ -779,7 +782,8 @@ function ConfigTab({ container, onSaved }) {
         )}
       </div>
       {!isCore && auth.isAdmin() && (
-        <div className="px-5 py-4 border-t border-[#2a2d3e] flex justify-end gap-3 flex-shrink-0">
+        <div className="px-5 py-4 border-t border-[#2a2d3e] flex items-center justify-end gap-3 flex-shrink-0">
+          {saveError && <p className="flex-1 min-w-0 text-xs text-red-400 break-words">{saveError}</p>}
           <button onClick={save} disabled={saving}
             className="px-4 py-2 text-sm bg-[#6366f1] text-white rounded-lg hover:bg-[#4f46e5] disabled:opacity-50">
             {saving ? 'Salvando...' : 'Salvar e Recriar'}
@@ -1043,7 +1047,7 @@ function GroupRow({ group, onOpenDrawer, onContainerAction, onReload, busy, auto
       window.dispatchEvent(new Event('pulse-apps-changed'))
       await onReload()
     } catch (e) {
-      alert(e.message)
+      showError(e.message)
     } finally {
       setGroupBusy(false)
     }
@@ -1058,7 +1062,7 @@ function GroupRow({ group, onOpenDrawer, onContainerAction, onReload, busy, auto
       window.dispatchEvent(new Event('pulse-apps-changed'))
       await onReload()
     } catch (e) {
-      alert(e.message)
+      showError(e.message)
     } finally {
       setGroupBusy(false)
     }
@@ -1179,8 +1183,8 @@ function GroupRow({ group, onOpenDrawer, onContainerAction, onReload, busy, auto
                 </button>
                 {!isCore && (
                   <button
-                    onClick={() => {
-                      if (confirm(`Remover container "${c.name}"?`))
+                    onClick={async () => {
+                      if (await confirmAction({ title: `Remover o container "${c.name}"?`, message: 'O container é parado e apagado. Os volumes dele continuam.', confirmLabel: 'Remover', danger: true }))
                         onContainerAction(c.id, () => api.containers.remove(c.id, true))
                     }}
                     disabled={busy[c.id]}
@@ -1251,7 +1255,7 @@ export default function Containers() {
         window.dispatchEvent(new Event('pulse-apps-changed'))
         return load(true)
       })
-      .catch(e => alert(e.message))
+      .catch(e => showError(e.message))
       .finally(() => setBusy(b => ({ ...b, [id]: false })))
   }
 

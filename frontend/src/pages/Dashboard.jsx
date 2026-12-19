@@ -8,6 +8,7 @@ import {
   Play, Square, RotateCw, ExternalLink, X, Image, Upload, HardDrive,
   Layers, LayoutList, Eye, SlidersHorizontal, Check, Loader2, AlertCircle, Trash2, Info,
 } from 'lucide-react'
+import { showError } from '../components/Feedback'
 
 function greeting() {
   const h = new Date().getHours()
@@ -311,7 +312,7 @@ function InstallingTile({ item, hasWallpaper, onDismiss }) {
           <div className="h-full bg-indigo-500 animate-[loading_1.5s_ease-in-out_infinite]" style={{ width: '40%' }} />
         </div>
       ) : (
-        <button onClick={() => alert(item.error || 'Falha na instalação')} className="text-[9px] text-red-400/80 hover:underline">
+        <button onClick={() => showError(item.error || 'Falha na instalação')} className="text-[9px] text-red-400/80 hover:underline">
           Ver erro
         </button>
       )}
@@ -659,7 +660,7 @@ export default function Dashboard({ isVisible = true }) {
       await fn()
       bust('dash_groups', 'store_installed')
       await loadGroups(true)
-    } catch (e) { alert(e.message) }
+    } catch (e) { showError(e.message) }
     finally { setBusy(b => ({ ...b, [id]: false })) }
   }
 
@@ -669,7 +670,7 @@ export default function Dashboard({ isVisible = true }) {
       await fn()
       bust('dash_groups', 'store_installed')
       await loadGroups(true)
-    } catch (e) { alert(e.message) }
+    } catch (e) { showError(e.message) }
     finally { setBusy(b => ({ ...b, [containerId]: false })) }
   }
 
@@ -678,7 +679,7 @@ export default function Dashboard({ isVisible = true }) {
       await api.apps.uninstall(appId, false)
       bust('dash_groups', 'store_installed')
       await loadGroups(true)
-    } catch (e) { alert(e.message) }
+    } catch (e) { showError(e.message) }
   }
 
   const hasWallpaper = !!(wallpaper.backgroundImage || wallpaper.background)

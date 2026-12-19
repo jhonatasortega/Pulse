@@ -3,6 +3,14 @@
 Cada versão do Pulse tem uma tag `vX.Y.Z` e uma release no GitHub com as notas abaixo.
 Este arquivo também vai dentro da imagem, então a tela **Sobre** mostra as notas mesmo sem internet.
 
+## v1.3.3 — 2026-12-19
+
+### Melhorias
+
+- **Sem janelinhas do navegador.** As confirmações (remover usuário, arquivo, container, app, loja, rede, desmontar disco, atualizar um app ou o Pulse) agora aparecem numa janela do próprio Pulse, com o botão dizendo o que vai acontecer. Ao remover um app, apagar os dados virou uma caixa de marcar na mesma janela, em vez de uma segunda pergunta.
+- **Erros dentro do Pulse.** Os avisos de erro aparecem num aviso no canto da tela ou no próprio formulário (renomear, nova pasta, nova loja, configuração do container), em vez de um alerta do navegador.
+- **Copiar caminho** copia direto e mostra "Copiado"; se o navegador não deixar copiar, o caminho aparece num aviso na tela.
+
 ## v1.3.2 — 2026-12-19
 
 ### Novidades

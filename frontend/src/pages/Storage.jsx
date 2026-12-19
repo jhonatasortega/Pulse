@@ -9,6 +9,7 @@ import {
   LayoutGrid, LayoutList, X, Save, Copy, Scissors,
   FilePlus, ArrowLeft as Back, AlertTriangle, TerminalSquare, Link2, Check,
 } from 'lucide-react'
+import { confirmAction, showError as toastError } from '../components/Feedback'
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
 // Clipboard that also works over plain http on the local network (no navigator.clipboard there)
@@ -399,7 +400,7 @@ function FileBrowser({ initialPath, onBack, clipboard, setClipboard }) {
       if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current)
       copiedTimerRef.current = setTimeout(() => setCopied(false), 1500)
     } else {
-      window.prompt('Copie o caminho:', p)
+      showError(`O navegador não deixou copiar. O caminho é: ${p}`)
     }
   }
 
@@ -468,7 +469,7 @@ function FileBrowser({ initialPath, onBack, clipboard, setClipboard }) {
         break
       case 'rename': setRenameTarget(entry); break
       case 'delete':
-        if (!confirm(`Excluir "${entry.name}"?`)) break
+        if (!await confirmAction({ title: `Apagar "${entry.name}"?`, message: entry.type === 'dir' ? 'A pasta e tudo o que tem dentro serão apagados.' : 'O arquivo será apagado.', confirmLabel: 'Apagar', danger: true })) break
         try { await api.files.delete(entry.path); browse(path) } catch (e) { showError(e.message) }
         break
       case 'download':
@@ -722,12 +723,12 @@ export default function Storage() {
   useEffect(() => { load() }, [])
 
   async function handleUnmount(mp) {
-    if (!confirm(`Remover montagem de ${mp}?\n(Isso removerá a entrada do fstab mas não apagará seus dados)`)) return
+    if (!await confirmAction({ title: `Desmontar ${mp}?`, message: 'O disco sai do Pulse e do fstab do Pi. Os arquivos dele não são apagados.', confirmLabel: 'Desmontar', danger: true })) return
     try {
       await api.storage.unmount(mp)
       load()
     } catch (e) {
-      alert(e.message)
+      toastError(e.message)
     }
   }
 

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { api } from '../api'
 import { auth } from '../auth'
 import { UserPlus, Trash2, Shield, Eye, X, RefreshCw, LogOut, KeyRound } from 'lucide-react'
+import { confirmAction, showError } from '../components/Feedback'
 
 function Modal({ title, onClose, children }) {
   return (
@@ -157,15 +158,15 @@ export default function Users() {
   useEffect(() => { load() }, [isAdmin]) // eslint-disable-line
 
   async function deleteUser(username) {
-    if (!confirm(`Remover usuário "${username}"?`)) return
+    if (!await confirmAction({ title: `Remover o usuário "${username}"?`, message: 'Essa conta perde o acesso ao Pulse.', confirmLabel: 'Remover', danger: true })) return
     try { await api.users.delete(username); load() }
-    catch (e) { alert(e.message) }
+    catch (e) { showError(e.message) }
   }
 
   async function toggleRole(user) {
     const newRole = user.role === 'admin' ? 'viewer' : 'admin'
     try { await api.users.update(user.username, { role: newRole }); load() }
-    catch (e) { alert(e.message) }
+    catch (e) { showError(e.message) }
   }
 
   return (

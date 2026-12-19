@@ -1,5 +1,6 @@
 import { useEffect, useState, useRef } from 'react'
 import { api } from '../api'
+import { confirmAction, showError } from '../components/Feedback'
 import {
   Folder, File, ChevronRight, Upload, FolderPlus, Trash2,
   Edit2, Download, RefreshCw, X, Home, ArrowLeft,
@@ -21,15 +22,16 @@ function fmtDate(ts) {
 function RenameModal({ entry, onClose, onDone }) {
   const [name, setName] = useState(entry.name)
   const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
 
   async function save() {
-    setSaving(true)
+    setSaving(true); setError('')
     try {
       await api.files.rename(entry.path, name)
       onDone()
       onClose()
     } catch (e) {
-      alert(e.message)
+      setError(e.message)
     } finally {
       setSaving(false)
     }
@@ -46,6 +48,7 @@ function RenameModal({ entry, onClose, onDone }) {
           className="w-full bg-[#0f1117] border border-[#2a2d3e] text-white text-sm rounded-lg px-3 py-2"
           autoFocus
         />
+        {error && <p className="text-xs text-red-400 bg-red-500/10 border border-red-500/30 rounded-lg px-3 py-2">{error}</p>}
         <div className="flex justify-end gap-3">
           <button onClick={onClose} className="px-4 py-2 text-sm text-[#94a3b8] hover:text-white">Cancelar</button>
           <button onClick={save} disabled={saving || !name.trim()}
@@ -61,16 +64,17 @@ function RenameModal({ entry, onClose, onDone }) {
 function MkdirModal({ currentPath, onClose, onDone }) {
   const [name, setName] = useState('')
   const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
 
   async function save() {
     if (!name.trim()) return
-    setSaving(true)
+    setSaving(true); setError('')
     try {
       await api.files.mkdir(`${currentPath}/${name.trim()}`)
       onDone()
       onClose()
     } catch (e) {
-      alert(e.message)
+      setError(e.message)
     } finally {
       setSaving(false)
     }
@@ -88,6 +92,7 @@ function MkdirModal({ currentPath, onClose, onDone }) {
           className="w-full bg-[#0f1117] border border-[#2a2d3e] text-white text-sm rounded-lg px-3 py-2"
           autoFocus
         />
+        {error && <p className="text-xs text-red-400 bg-red-500/10 border border-red-500/30 rounded-lg px-3 py-2">{error}</p>}
         <div className="flex justify-end gap-3">
           <button onClick={onClose} className="px-4 py-2 text-sm text-[#94a3b8] hover:text-white">Cancelar</button>
           <button onClick={save} disabled={saving || !name.trim()}
@@ -122,19 +127,19 @@ export default function Files() {
       setDir(data)
       setPath(data.path)
     } catch (e) {
-      alert(e.message)
+      showError(e.message)
     } finally {
       setLoading(false)
     }
   }
 
   async function doDelete(entry) {
-    if (!confirm(`Deletar "${entry.name}"?`)) return
+    if (!await confirmAction({ title: `Apagar "${entry.name}"?`, message: entry.type === 'dir' ? 'A pasta e tudo o que tem dentro serão apagados.' : 'O arquivo será apagado.', confirmLabel: 'Apagar', danger: true })) return
     try {
       await api.files.delete(entry.path)
       browse(path)
     } catch (e) {
-      alert(e.message)
+      showError(e.message)
     }
   }
 
@@ -145,7 +150,7 @@ export default function Files() {
       await api.files.upload(path, file)
       browse(path)
     } catch (err) {
-      alert(err.message)
+      showError(err.message)
     }
     e.target.value = ''
   }

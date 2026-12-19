@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { api } from '../api'
 import { auth } from '../auth'
 import { RefreshCw, ExternalLink, ChevronDown, ChevronRight, ArrowUpCircle, Tag, WifiOff, X, Loader2, AlertCircle, CheckCircle2 } from 'lucide-react'
+import { confirmAction } from '../components/Feedback'
 
 // ─── Markdown mínimo para as notas de versão (sem HTML cru) ───────────────────
 const INLINE_RE = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)\s]+\))/g
@@ -187,7 +188,11 @@ function UpdateBox({ latestTag, currentTag }) {
   }
 
   async function start() {
-    if (!confirm(`Atualizar o Pulse de ${currentTag} para ${latestTag}?\n\nO Pulse fica fora do ar por alguns segundos durante a troca. Se a versão nova não subir, a atual volta sozinha.`)) return
+    if (!await confirmAction({
+      title: `Atualizar o Pulse de ${currentTag} para ${latestTag}?`,
+      message: 'O Pulse fica fora do ar por alguns segundos durante a troca. Se a versão nova não subir, a atual volta sozinha.',
+      confirmLabel: 'Atualizar',
+    })) return
     setPhase('running'); setMessage(STEP_LABEL.pulling); setLogs('')
     setStep('pulling'); setPull({ progress: 0, downloaded: 0, total: 0 })
     startedAt.current = Date.now()
