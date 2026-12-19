@@ -3,54 +3,11 @@ Zip store fetcher — downloads a zip from a URL to a spooled temp file (low RAM
 and parses CasaOS-compatible docker-compose.yml files from each app directory.
 """
 import re
-import tempfile
-import threading
-import time
-import urllib.request
-import zipfile
 from typing import Optional
-from urllib.parse import urlparse
 
 import yaml
 
-_CACHE: dict = {}         # store_id → { apps, fetched_at }
-_LOCKS: dict = {}
-_GLOBAL_LOCK = threading.Lock()
-CACHE_TTL = 3600          # 1 hour
-MAX_ZIP_BYTES = 80 * 1024 * 1024  # 80 MB safety cap
-
-
-def _store_lock(store_id: str) -> threading.Lock:
-    with _GLOBAL_LOCK:
-        if store_id not in _LOCKS:
-            _LOCKS[store_id] = threading.Lock()
-        return _LOCKS[store_id]
-
-
-def _download_to_temp(url: str):
-    parsed = urlparse(url)
-    if parsed.scheme not in ("http", "https"):
-        return None
-    try:
-        req = urllib.request.Request(url, headers={"User-Agent": "Pulse/1.0"})
-        tmp = tempfile.SpooledTemporaryFile(max_size=2 * 1024 * 1024)
-        total = 0
-        with urllib.request.urlopen(req, timeout=30) as r:
-            while True:
-                chunk = r.read(64 * 1024)
-                if not chunk:
-                    break
-                total += len(chunk)
-                if total > MAX_ZIP_BYTES:
-                    tmp.close()
-                    print(f"[ZipStore] Zip exceeded size limit for {url}")
-                    return None
-                tmp.write(chunk)
-        tmp.seek(0)
-        return tmp
-    except Exception as e:
-        print(f"[ZipStore] fetch error {url}: {e}")
-        return None
+from services import store_cache
 
 
 def _parse_casaos_ext(meta: dict) -> dict:
@@ -204,56 +161,36 @@ def _parse_compose(compose_text: str, app_dir: str, store_id: str, store_name: s
     }
 
 
-def fetch_zip_store(store_id: str, store_name: str, url: str, force: bool = False) -> list:
-    """Download and parse a zip-based app store with per-store lock and spooled temp storage."""
-    lock = _store_lock(store_id)
-    with lock:
-        now = time.time()
-        cached = _CACHE.get(store_id)
-        if not force and cached and (now - cached["fetched_at"]) < CACHE_TTL:
-            return cached["apps"]
-
-        print(f"[ZipStore] Fetching {store_name} from {url}")
-        tmp = _download_to_temp(url)
-        if tmp is None:
-            return cached["apps"] if cached else []
-
-        apps = []
+def _parse_zip(zf, store_id: str, store_name: str) -> list:
+    apps = []
+    compose_files = [n for n in zf.namelist() if n.endswith("docker-compose.yml")]
+    for compose_path in compose_files:
+        parts = compose_path.rstrip("/").split("/")
+        if len(parts) < 2:
+            continue
+        app_dir = parts[-2]
+        if app_dir.lower() in ("", "apps", "templates", "docs", ".github", "scripts"):
+            continue
         try:
-            with zipfile.ZipFile(tmp) as zf:
-                compose_files = [n for n in zf.namelist() if n.endswith("docker-compose.yml")]
-                for compose_path in compose_files:
-                    parts = compose_path.rstrip("/").split("/")
-                    if len(parts) < 2:
-                        continue
-                    app_dir = parts[-2]
-                    if app_dir.lower() in ("", "apps", "templates", "docs", ".github", "scripts"):
-                        continue
-                    try:
-                        compose_text = zf.read(compose_path).decode("utf-8", errors="replace")
-                    except Exception:
-                        continue
-                    app = _parse_compose(compose_text, app_dir, store_id, store_name)
-                    if app:
-                        apps.append(app)
-        except Exception as e:
-            print(f"[ZipStore] Error parsing {url}: {e}")
-            return cached["apps"] if cached else []
-        finally:
-            try:
-                tmp.close()
-            except Exception:
-                pass
+            compose_text = zf.read(compose_path).decode("utf-8", errors="replace")
+        except Exception:
+            continue
+        app = _parse_compose(compose_text, app_dir, store_id, store_name)
+        if app:
+            apps.append(app)
+    return apps
 
-        apps.sort(key=lambda a: (a.get("name") or "").lower())
-        _CACHE[store_id] = {"apps": apps, "fetched_at": time.time()}
-        print(f"[ZipStore] {store_name}: loaded {len(apps)} apps")
-        return apps
+
+def fetch_zip_store(store_id: str, store_name: str, url: str, force: bool = False) -> list:
+    """Parsed apps of a zip store, from the shared memory/disk cache (see store_cache)."""
+    return store_cache.cached_fetch(
+        store_id, url, lambda zf: _parse_zip(zf, store_id, store_name), force=force, label=store_name,
+    )
 
 
 def bust(store_id: str):
-    _CACHE.pop(store_id, None)
+    store_cache.bust(store_id)
 
 
 def bust_all():
-    _CACHE.clear()
+    store_cache.bust_all()

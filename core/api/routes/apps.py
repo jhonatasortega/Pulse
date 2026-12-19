@@ -1,4 +1,7 @@
-from fastapi import APIRouter, HTTPException, BackgroundTasks
+import hashlib
+import json
+from fastapi import APIRouter, HTTPException, BackgroundTasks, Request
+from fastapi.responses import Response
 from pydantic import BaseModel
 import re
 from typing import Optional, List
@@ -77,10 +80,19 @@ def _enrich_app_status(app: dict) -> dict:
 
 
 @router.get("/templates")
-def list_templates():
+def list_templates(request: Request):
+    """
+    All apps of all enabled stores. Answers from the store cache (never waits for a download once
+    a store was loaded once) and sends an ETag, so an unchanged list comes back as a tiny 304.
+    """
     local = app_service.list_templates()
     remote = store_service.fetch_store_apps()
-    return local + remote
+    body = json.dumps(local + remote, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    etag = '"' + hashlib.sha1(body).hexdigest() + '"'
+    headers = {"ETag": etag, "Cache-Control": "no-cache"}
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers=headers)
+    return Response(content=body, media_type="application/json", headers=headers)
 
 
 @router.get("/store/refresh")
