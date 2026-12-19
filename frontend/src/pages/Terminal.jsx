@@ -5,6 +5,19 @@ import { WebLinksAddon } from '@xterm/addon-web-links'
 import { terminalSocket } from '../api'
 import '@xterm/xterm/css/xterm.css'
 
+// "Abrir terminal aqui" (file manager) leaves the folder here and fires TERMINAL_CD_EVENT
+export const TERMINAL_CWD_KEY = 'pulse_terminal_cwd'
+export const TERMINAL_CD_EVENT = 'pulse-terminal-cd'
+
+export function openTerminalAt(path) {
+  sessionStorage.setItem(TERMINAL_CWD_KEY, path)
+  window.dispatchEvent(new CustomEvent(TERMINAL_CD_EVENT, { detail: path }))
+}
+
+function shellQuote(path) {
+  return `'${String(path).replace(/'/g, `'\\''`)}'`
+}
+
 export default function Terminal() {
   const containerRef = useRef(null)
 
@@ -48,8 +61,26 @@ export default function Terminal() {
     term.open(containerRef.current)
     try { fitAddon.fit() } catch {}
 
-    const ws = terminalSocket()
+    // A folder asked for before the terminal was open: start the shell there
+    const startCwd = sessionStorage.getItem(TERMINAL_CWD_KEY) || undefined
+    sessionStorage.removeItem(TERMINAL_CWD_KEY)
+    let pendingCd = null
+
+    const ws = terminalSocket(startCwd)
     ws.binaryType = 'arraybuffer'
+
+    function cdTo(path) {
+      if (!path) return
+      sessionStorage.removeItem(TERMINAL_CWD_KEY)
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(new TextEncoder().encode(`cd -- ${shellQuote(path)}\r`))
+        term.focus()
+      } else {
+        pendingCd = path
+      }
+    }
+    function onCdEvent(e) { if (!disposed) cdTo(e.detail) }
+    window.addEventListener(TERMINAL_CD_EVENT, onCdEvent)
 
     function sendResize(cols, rows) {
       if (ws.readyState === WebSocket.OPEN && cols > 0 && rows > 0) {
@@ -62,6 +93,7 @@ export default function Terminal() {
       try { fitAddon.fit() } catch {}
       sendResize(term.cols, term.rows)
       term.focus()
+      if (pendingCd) { const p = pendingCd; pendingCd = null; cdTo(p) }
     }
 
     ws.onmessage = (e) => {
@@ -107,6 +139,7 @@ export default function Terminal() {
 
     return () => {
       disposed = true
+      window.removeEventListener(TERMINAL_CD_EVENT, onCdEvent)
       ro.disconnect()
       ws.onclose = null
       ws.onerror = null

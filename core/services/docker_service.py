@@ -631,12 +631,12 @@ def run_container(config: dict) -> dict:
     if config.get("healthcheck"):
         run_kwargs["healthcheck"] = config["healthcheck"]
 
-    extra_networks = [
-        n for n in (config.get("extra_networks") or [])
-        if isinstance(n, str) and n.strip() and n not in ("host", "none", config.get("network") or "bridge")
-    ]
-    if extra_networks and config.get("network") in ("host", "none"):
-        raise ValueError("Redes extras não funcionam com rede host/none")
+    extra_networks = []
+    if config.get("network") not in ("host", "none"):  # host/none cannot join other networks
+        for n in config.get("extra_networks") or []:
+            n = n.strip() if isinstance(n, str) else ""
+            if n and n not in ("host", "none", config.get("network") or "bridge") and n not in extra_networks:
+                extra_networks.append(n)
 
     if extra_networks:
         # Create, join every network, then start, so the app never runs without them
@@ -644,7 +644,7 @@ def run_container(config: dict) -> dict:
         container = client.containers.create(**run_kwargs)
         try:
             for net in extra_networks:
-                _connect(client, container.id, net.strip())
+                _connect(client, container.id, net)
             container.start()
         except Exception:
             try:
