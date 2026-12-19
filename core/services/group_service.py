@@ -1,4 +1,4 @@
-from . import docker_service
+from . import docker_service, icon_service
 
 
 def _group_containers(containers: list) -> list:
@@ -65,7 +65,8 @@ def _group_containers(containers: list) -> list:
                 webui_scheme = labels["pulse.webui_scheme"]
 
         g["ports"] = ports
-        g["icon_url"] = icon_url
+        g["icon_key"] = g["name"] if g["source"] == "compose" else g["containers"][0]["name"]
+        g["icon_url"] = icon_service.get_icon(g["icon_key"]) or icon_url
         g["webui_port"] = webui_port
         g["webui_path"] = webui_path or "/"
         g["webui_scheme"] = webui_scheme

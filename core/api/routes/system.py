@@ -5,7 +5,8 @@ import time
 import urllib.request
 import docker
 from fastapi import APIRouter, HTTPException
-from services import docker_service
+from pydantic import BaseModel
+from services import docker_service, icon_service
 from version import GITHUB_REPO, REPO_URL, get_version, local_releases, version_key
 
 router = APIRouter()
@@ -143,3 +144,35 @@ def list_images():
         ]
     except Exception as e:
         raise HTTPException(500, str(e))
+
+
+class IconRequest(BaseModel):
+    icon_url: str = ""  # http(s) URL or data:image/... from an upload; empty removes the custom icon
+
+
+@router.get("/icons")
+def list_icons():
+    return icon_service.get_all()
+
+
+@router.put("/icons/{key}")
+def set_icon(key: str, req: IconRequest):
+    """Set the icon of any app: key is the compose project name or the container name."""
+    try:
+        result = icon_service.set_icon(key, req.icon_url)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    # Keep a Pulse-installed app's own record in step, so the installing/error tile matches
+    try:
+        from services import app_service
+        for app in app_service.get_installed_apps():
+            if key in (app.get("container_name"), app.get("id")):
+                if result["icon_url"]:
+                    app.setdefault("default_icon_url", app.get("icon_url", ""))
+                    app["icon_url"] = result["icon_url"]
+                else:
+                    app["icon_url"] = app.pop("default_icon_url", app.get("icon_url", ""))
+                app_service.save_app_state(app["id"], app)
+    except Exception as e:
+        print(f"[System] icon sync warning: {e}")
+    return result

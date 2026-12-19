@@ -1,14 +1,37 @@
 import { useEffect, useState, useRef, useCallback } from 'react'
-import { useLocation } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { api } from '../api'
+import { auth } from '../auth'
+import { openTerminalAt } from './Terminal'
 import {
   RefreshCw, HardDrive, Database, Folder, File, FileText, ChevronRight,
   Upload, FolderPlus, Trash2, Edit2, Download, ArrowLeft,
   LayoutGrid, LayoutList, X, Save, Copy, Scissors,
-  FilePlus, ArrowLeft as Back, AlertTriangle,
+  FilePlus, ArrowLeft as Back, AlertTriangle, TerminalSquare, Link2, Check,
 } from 'lucide-react'
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
+// Clipboard that also works over plain http on the local network (no navigator.clipboard there)
+async function copyText(text) {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text)
+      return true
+    }
+  } catch {}
+  const ta = document.createElement('textarea')
+  ta.value = text
+  ta.setAttribute('readonly', '')
+  ta.style.position = 'fixed'
+  ta.style.opacity = '0'
+  document.body.appendChild(ta)
+  ta.select()
+  let ok = false
+  try { ok = document.execCommand('copy') } catch {}
+  document.body.removeChild(ta)
+  return ok
+}
+
 function fmt(bytes) {
   if (bytes == null) return '—'
   if (bytes >= 1e12) return `${(bytes / 1e12).toFixed(1)} TB`
@@ -315,6 +338,8 @@ function ContextMenu({ x, y, entry, clipboard, onAction, onClose }) {
           : []),
         { label: 'Copiar', action: 'copy', icon: '📋' },
         { label: 'Recortar', action: 'cut', icon: '✂️' },
+        { label: 'Copiar caminho', action: 'copypath', icon: '🔗' },
+        ...(entry.type === 'dir' && auth.isAdmin() ? [{ label: 'Abrir terminal aqui', action: 'terminal', icon: '⌨️' }] : []),
         ...(clipboard ? [{ label: 'Colar aqui', action: 'paste', icon: '📌' }] : []),
         null,
         { label: 'Renomear', action: 'rename', icon: '✏️' },
@@ -325,6 +350,8 @@ function ContextMenu({ x, y, entry, clipboard, onAction, onClose }) {
     : [
         { label: 'Nova Pasta', action: 'mkdir', icon: '📁' },
         { label: 'Novo Arquivo', action: 'newfile', icon: '📄' },
+        { label: 'Copiar caminho', action: 'copypath', icon: '🔗' },
+        ...(auth.isAdmin() ? [{ label: 'Abrir terminal aqui', action: 'terminal', icon: '⌨️' }] : []),
         ...(clipboard ? [{ label: 'Colar', action: 'paste', icon: '📌' }] : []),
       ]
 
@@ -361,9 +388,31 @@ function FileBrowser({ initialPath, onBack, clipboard, setClipboard }) {
   const [editorTarget, setEditorTarget] = useState(null)
   const uploadRef = useRef(null)
   const errTimerRef = useRef(null)
+  const copiedTimerRef = useRef(null)
+  const [copied, setCopied] = useState(false)
+  const navigate = useNavigate()
+  const isAdmin = auth.isAdmin()
+
+  async function copyPath(p) {
+    if (await copyText(p)) {
+      setCopied(true)
+      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current)
+      copiedTimerRef.current = setTimeout(() => setCopied(false), 1500)
+    } else {
+      window.prompt('Copie o caminho:', p)
+    }
+  }
+
+  function openTerminalHere(p) {
+    openTerminalAt(p)
+    navigate('/terminal')
+  }
 
   useEffect(() => {
-    return () => { if (errTimerRef.current) clearTimeout(errTimerRef.current) }
+    return () => {
+      if (errTimerRef.current) clearTimeout(errTimerRef.current)
+      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current)
+    }
   }, [])
 
   function showError(msg) {
@@ -393,7 +442,7 @@ function FileBrowser({ initialPath, onBack, clipboard, setClipboard }) {
     e.preventDefault()
     e.stopPropagation()
     const margin = 8
-    const menuW = 190, menuH = 240
+    const menuW = 190, menuH = 320
     let x = e.clientX, y = e.clientY
     if (x + menuW > window.innerWidth) x = Math.max(margin, window.innerWidth - menuW - margin)
     if (y + menuH > window.innerHeight) y = Math.max(margin, window.innerHeight - menuH - margin)
@@ -425,6 +474,8 @@ function FileBrowser({ initialPath, onBack, clipboard, setClipboard }) {
       case 'download':
         window.open(api.files.downloadUrl(entry.path), '_blank')
         break
+      case 'copypath': copyPath(entry ? entry.path : path); break
+      case 'terminal': openTerminalHere(entry && entry.type === 'dir' ? entry.path : path); break
       case 'mkdir': setMkdirOpen(true); break
       case 'newfile': setNewFileOpen(true); break
     }
@@ -486,7 +537,18 @@ function FileBrowser({ initialPath, onBack, clipboard, setClipboard }) {
             </span>
           )}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <button onClick={() => copyPath(path)} title={path}
+            className="flex items-center gap-1.5 px-2.5 py-1.5 bg-[#2a2d3e] text-[#94a3b8] rounded-lg hover:text-white text-xs">
+            {copied ? <Check size={13} className="text-green-400" /> : <Link2 size={13} />}
+            {copied ? 'Copiado' : 'Copiar caminho'}
+          </button>
+          {isAdmin && (
+            <button onClick={() => openTerminalHere(path)}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 bg-[#2a2d3e] text-[#94a3b8] rounded-lg hover:text-white text-xs">
+              <TerminalSquare size={13} />Abrir terminal aqui
+            </button>
+          )}
           <button onClick={() => setMkdirOpen(true)}
             className="flex items-center gap-1.5 px-2.5 py-1.5 bg-[#2a2d3e] text-[#94a3b8] rounded-lg hover:text-white text-xs">
             <FolderPlus size={13} />Nova Pasta

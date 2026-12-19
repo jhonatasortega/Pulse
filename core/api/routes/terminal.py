@@ -39,7 +39,7 @@ def _make_preexec(slave_fd: int):
     return _setup
 
 
-async def _run_pty_session(websocket: WebSocket, cmd: list):
+async def _run_pty_session(websocket: WebSocket, cmd: list, cwd: str | None = None):
     """Shared PTY session handler for both system shell and docker exec."""
     if not _HAS_PTY:
         await websocket.send_text("\r\n\x1b[31m[Terminal] PTY disponível apenas em servidores Linux.\x1b[0m\r\n")
@@ -61,6 +61,7 @@ async def _run_pty_session(websocket: WebSocket, cmd: list):
             close_fds=True,
             preexec_fn=_make_preexec(slave_fd),
             env={**os.environ, "TERM": "xterm-256color"},
+            cwd=cwd,
         )
     except Exception as e:
         os.close(master_fd)
@@ -180,7 +181,13 @@ async def _run_pty_session(websocket: WebSocket, cmd: list):
 @router.websocket("/ws")
 async def terminal_ws(websocket: WebSocket):
     await websocket.accept()
-    await _run_pty_session(websocket, [SHELL, "--login"])
+    # Optional ?cwd=/some/folder opens the shell already inside that folder ("Abrir terminal aqui")
+    cwd = websocket.query_params.get("cwd") or None
+    if cwd:
+        cwd = os.path.realpath(cwd)
+        if not os.path.isdir(cwd):
+            cwd = None
+    await _run_pty_session(websocket, [SHELL, "--login"], cwd=cwd)
 
 
 @router.websocket("/ws/{container_id}")
