@@ -149,6 +149,10 @@ export const api = {
     networks: () => request('/system/networks'),
     images: () => request('/system/images'),
     about: (refresh = false) => request(`/system/about${refresh ? '?refresh=true' : ''}`),
+    // Self-update: pulls the release image from ghcr.io and swaps the Pulse container
+    updateStatus: () => request('/system/update', { skipAuthReload: true }),
+    startUpdate: (version) => request('/system/update', { method: 'POST', body: JSON.stringify({ version }) }),
+    health: () => fetch('/api/health', { cache: 'no-store' }).then(r => (r.ok ? r.json() : Promise.reject(new Error(r.statusText)))),
     // key: compose project name or container name; empty icon_url restores the default icon
     setIcon: (key, icon_url) =>
       request(`/system/icons/${encodeURIComponent(key)}`, { method: 'PUT', body: JSON.stringify({ icon_url }) }),

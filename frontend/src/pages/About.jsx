@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api } from '../api'
-import { RefreshCw, ExternalLink, ChevronDown, ChevronRight, ArrowUpCircle, Tag, WifiOff, X } from 'lucide-react'
+import { auth } from '../auth'
+import { RefreshCw, ExternalLink, ChevronDown, ChevronRight, ArrowUpCircle, Tag, WifiOff, X, Loader2, AlertCircle, CheckCircle2 } from 'lucide-react'
 
 // ─── Markdown mínimo para as notas de versão (sem HTML cru) ───────────────────
 const INLINE_RE = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)\s]+\))/g
@@ -73,6 +74,107 @@ function fmtDate(iso) {
   return d && m && y ? `${d}/${m}/${y}` : iso
 }
 
+// ─── Atualizar o próprio Pulse ───────────────────────────────────────────────
+// The backend pulls the release image and a helper container swaps Pulse; while that happens the
+// API goes away for a few seconds, so this polls /api/health until the new version answers.
+const STEP_LABEL = {
+  pulling:  'Baixando a imagem nova…',
+  starting: 'Preparando a troca…',
+  swapping: 'Trocando o container do Pulse…',
+  checking: 'Esperando o Pulse novo responder…',
+}
+
+function UpdateBox({ latestTag, currentTag }) {
+  const target = (latestTag || '').replace(/^v/, '')
+  const [phase, setPhase] = useState('idle') // idle | running | done | failed
+  const [message, setMessage] = useState('')
+  const [logs, setLogs] = useState('')
+  const timer = useRef(null)
+  const startedAt = useRef(0)
+
+  useEffect(() => {
+    // An update started before this panel was opened (or before a reload)
+    api.system.updateStatus().then(s => {
+      if (['pulling', 'starting', 'swapping', 'checking'].includes(s.state) && s.target === target) {
+        setPhase('running'); startedAt.current = Date.now(); poll()
+      } else if (s.state === 'failed' && s.target === target) {
+        setPhase('failed'); setMessage(s.message || ''); setLogs(s.logs || '')
+      }
+    }).catch(() => {})
+    return () => { if (timer.current) clearTimeout(timer.current) }
+  }, []) // eslint-disable-line
+
+  function poll() {
+    timer.current = setTimeout(async () => {
+      try {
+        const h = await api.health()
+        if (h.version === target) {
+          setPhase('done'); setMessage(`Pulse atualizado para v${target}. Recarregando…`)
+          setTimeout(() => window.location.reload(), 2500)
+          return
+        }
+        const s = await api.system.updateStatus()
+        if (s.state === 'failed') {
+          setPhase('failed'); setMessage(s.message || 'A atualização falhou'); setLogs(s.logs || '')
+          return
+        }
+        setMessage(STEP_LABEL[s.state] || 'Atualizando…')
+      } catch {
+        // API down for a moment: the container is being swapped
+        setMessage(STEP_LABEL.swapping)
+      }
+      if (Date.now() - startedAt.current > 10 * 60 * 1000) {
+        setPhase('failed')
+        setMessage('A atualização está demorando mais de 10 minutos. Confira no Pi com "docker ps" e "docker logs pulse_backend".')
+        return
+      }
+      poll()
+    }, 3000)
+  }
+
+  async function start() {
+    if (!confirm(`Atualizar o Pulse de ${currentTag} para ${latestTag}?\n\nO Pulse fica fora do ar por alguns segundos durante a troca. Se a versão nova não subir, a atual volta sozinha.`)) return
+    setPhase('running'); setMessage(STEP_LABEL.pulling); setLogs('')
+    startedAt.current = Date.now()
+    try {
+      await api.system.startUpdate(target)
+      poll()
+    } catch (e) {
+      setPhase('failed'); setMessage(e.message)
+    }
+  }
+
+  if (!auth.isAdmin()) return null
+
+  return (
+    <div className="space-y-2">
+      {phase === 'idle' && (
+        <button onClick={start}
+          className="w-full flex items-center justify-center gap-2 px-3 py-2 bg-[#6366f1] text-white rounded-xl text-xs font-medium hover:bg-[#4f46e5]">
+          <ArrowUpCircle size={14} />Atualizar para {latestTag}
+        </button>
+      )}
+      {phase === 'running' && (
+        <p className="flex items-center gap-2 text-xs text-indigo-200 bg-indigo-500/10 border border-indigo-500/30 rounded-xl px-3 py-2">
+          <Loader2 size={13} className="animate-spin flex-shrink-0" />{message}
+        </p>
+      )}
+      {phase === 'done' && (
+        <p className="flex items-center gap-2 text-xs text-green-300 bg-green-500/10 border border-green-500/30 rounded-xl px-3 py-2">
+          <CheckCircle2 size={13} className="flex-shrink-0" />{message}
+        </p>
+      )}
+      {phase === 'failed' && (
+        <div className="text-xs text-red-300 bg-red-500/10 border border-red-500/30 rounded-xl px-3 py-2 space-y-2">
+          <p className="flex items-start gap-2"><AlertCircle size={13} className="flex-shrink-0 mt-0.5" />{message}</p>
+          {logs && <pre className="max-h-32 overflow-auto bg-[#0f1117] rounded-lg p-2 text-[10px] text-[#94a3b8] whitespace-pre-wrap">{logs}</pre>}
+          <button onClick={() => { setPhase('idle'); setMessage(''); setLogs('') }} className="text-[11px] underline hover:text-white">Tentar de novo</button>
+        </div>
+      )}
+    </div>
+  )
+}
+
 // Painel "Sobre" da tela inicial, aberto pelo botão ⓘ ao lado de Aparência.
 export default function AboutPanel({ onClose }) {
   const [data, setData] = useState(null)
@@ -140,6 +242,7 @@ export default function AboutPanel({ onClose }) {
                 <span className="text-[11px] text-indigo-300">Ver novidades</span>
               </button>
             )}
+            {data.update_available && <UpdateBox latestTag={data.latest_tag} currentTag={data.current_tag} />}
 
             {data.source === 'local' && (
               <p className="flex items-center gap-1.5 text-[11px] text-[#64748b]">
