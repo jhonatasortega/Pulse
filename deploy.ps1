@@ -33,13 +33,14 @@ if (-not $Target) {
     Push-Location $RemoteDir
     try {
         Write-Host "==> Ajustando docker-compose.yml para Windows..." -ForegroundColor Yellow
+        $PulseVersion = (Get-Content VERSION -Raw).Trim()
         @"
 services:
   pulse-backend:
     build:
       context: .
       dockerfile: Dockerfile
-    image: pulse-backend:1.2.2
+    image: pulse-backend:$PulseVersion
     container_name: pulse_backend
     ports:
       - "3000:3000"

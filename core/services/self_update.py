@@ -12,6 +12,7 @@ import os
 import re
 import socket
 import threading
+import time
 from datetime import datetime, timezone
 
 from version import get_version
@@ -80,6 +81,10 @@ def get_status() -> dict:
         "logs": status.get("logs"),
         "updated_at": status.get("updated_at"),
         "running": _running,
+        # Image download, only while state is "pulling": 0-100, plus the bytes behind it
+        "progress": status.get("progress"),
+        "downloaded_bytes": status.get("downloaded_bytes"),
+        "total_bytes": status.get("total_bytes"),
     }
 
 
@@ -107,13 +112,99 @@ def start_update(version: str) -> dict:
     return get_status()
 
 
+class _PullProgress:
+    """
+    Follows `docker pull` events layer by layer. For each layer, downloading counts for 80%
+    and unpacking for the last 20%, so the bar keeps moving after the bytes arrive. Layers the
+    Pi already has ("Already exists") count as done. Newer Docker engines send "Download
+    complete" with no byte counts and time-based "Extracting" events, so a layer with no known
+    size counts by its stage, and bytes are only shown for what the engine reports.
+    """
+
+    DOWNLOAD_SHARE = 0.8
+
+    def __init__(self):
+        self.layers = {}  # id -> {"total", "down", "extract", "downloaded", "done"}
+        self.started = False  # Docker lists every layer first; only count once data moves
+        self.best = 0  # layers found late can lower the math; the bar never goes back
+
+    def feed(self, event: dict) -> None:
+        layer_id = event.get("id")
+        status = (event.get("status") or "").lower()
+        if not layer_id or status.startswith("pulling from"):  # the "<tag>: Pulling from ..." line
+            return
+        layer = self.layers.setdefault(
+            layer_id, {"total": 0, "down": 0, "extract": 0, "downloaded": False, "done": False})
+        detail = event.get("progressDetail") or {}
+        in_bytes = not detail.get("units")  # "units": "s" means seconds, not bytes
+        current, total = (detail.get("current") or 0, detail.get("total") or 0) if in_bytes else (0, 0)
+        if status.startswith(("downloading", "download complete", "verifying", "extracting", "pull complete")):
+            self.started = True
+        if status.startswith("downloading"):
+            if total:
+                layer["total"] = total
+            layer["down"] = current
+        elif status.startswith("download complete") or status.startswith("verifying"):
+            layer["downloaded"] = True
+        elif status.startswith("extracting"):
+            layer["downloaded"] = True
+            if total:
+                layer["total"] = layer["total"] or total
+                layer["extract"] = current
+        elif status.startswith("pull complete") or status.startswith("already exists"):
+            layer["downloaded"] = layer["done"] = True
+
+    @classmethod
+    def _layer_fraction(cls, l: dict) -> float:
+        if l["done"]:
+            return 1.0
+        if l["downloaded"]:
+            down = 1.0
+        else:
+            down = min(1.0, l["down"] / l["total"]) if l["total"] else 0.0
+        extract = min(1.0, l["extract"] / l["total"]) if l["total"] else 0.0
+        return cls.DOWNLOAD_SHARE * down + (1 - cls.DOWNLOAD_SHARE) * extract
+
+    def snapshot(self) -> dict:
+        layers = list(self.layers.values())
+        total = sum(l["total"] for l in layers)
+        down = sum(l["total"] if (l["downloaded"] or l["done"]) else min(l["down"], l["total"]) for l in layers)
+        if layers and self.started:
+            # A layer whose size Docker never sent weighs as much as an average sized one
+            sizes = [l["total"] for l in layers if l["total"]]
+            fallback = (sum(sizes) / len(sizes)) if sizes else 1
+            weights = [l["total"] or fallback for l in layers]
+            frac = sum(w * self._layer_fraction(l) for w, l in zip(weights, layers)) / sum(weights)
+            # 100 only once the pull has really ended (written by _pull_with_progress)
+            self.best = max(self.best, min(99, int(frac * 100)))
+        return {"progress": self.best, "downloaded_bytes": down, "total_bytes": total}
+
+
+def _pull_with_progress(client, version: str) -> None:
+    """Pull IMAGE_REPO:version, writing the download progress into the status file about once a second."""
+    tracker = _PullProgress()
+    last_write = 0.0
+    for event in client.api.pull(IMAGE_REPO, tag=version, stream=True, decode=True):
+        if event.get("error"):
+            raise RuntimeError(event.get("error"))
+        tracker.feed(event)
+        now = time.monotonic()
+        if now - last_write >= 1.0:
+            last_write = now
+            _write_status(state="pulling", target=version,
+                          message=f"Baixando a imagem {IMAGE_REPO}:{version}", **tracker.snapshot())
+    client.images.get(f"{IMAGE_REPO}:{version}")  # raises if the pull did not leave the image behind
+    _write_status(state="pulling", target=version, message=f"Imagem {IMAGE_REPO}:{version} baixada",
+                  progress=100, **{k: v for k, v in tracker.snapshot().items() if k != "progress"})
+
+
 def _run_update(version: str, container_name: str) -> None:
     global _running
     image = f"{IMAGE_REPO}:{version}"
     client = docker_service.get_client()
     try:
         try:
-            client.images.pull(IMAGE_REPO, tag=version)
+            _pull_with_progress(client, version)
         except Exception as e:
             _write_status(
                 state="failed", target=version,

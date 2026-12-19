@@ -3,6 +3,17 @@
 Cada versão do Pulse tem uma tag `vX.Y.Z` e uma release no GitHub com as notas abaixo.
 Este arquivo também vai dentro da imagem, então a tela **Sobre** mostra as notas mesmo sem internet.
 
+## v1.3.2 — 2026-12-19
+
+### Novidades
+
+- **Barra de progresso ao atualizar pelo app.** No painel **Sobre**, a atualização mostra as etapas Baixar, Trocar, Verificar e Pronto, com a porcentagem e os MB baixados da imagem nova. Vale a partir da próxima atualização depois desta, porque quem instala a 1.3.2 ainda é a tela da versão anterior.
+
+### Correções
+
+- **A interface não fica mais velha depois de atualizar pelo terminal.** Um `frontend/dist` antigo esquecido na pasta do Pulse (de um deploy anterior) entrava na imagem nova, e a tela continuava a de antes, como os papéis de parede antigos em **Aparência**. Agora o build só usa um `frontend/dist` feito para a mesma versão; em qualquer outro caso, compila a interface de novo.
+- O `deploy.ps1` usa a versão do arquivo `VERSION` na tag da imagem, em vez de uma versão fixa antiga.
+
 ## v1.3.1 — 2026-12-19
 
 ### Correções
