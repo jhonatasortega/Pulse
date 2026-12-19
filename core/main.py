@@ -40,6 +40,7 @@ async def lifespan(app: FastAPI):
     _ensure_initial_admin()
     loop = asyncio.get_running_loop()
     loop.run_in_executor(None, _prewarm_store)
+    loop.run_in_executor(None, _restore_mounts)
     yield
 
 
@@ -64,6 +65,19 @@ def _ensure_initial_admin():
             f"{bar}\n",
             flush=True,
         )
+
+
+def _restore_mounts():
+    """Disks from the host's fstab that stopped working while Pulse was down come back here."""
+    try:
+        from services.disk_service import restore_mounts
+        for r in restore_mounts():
+            if r["ok"]:
+                print(f"[Storage] Disco montado de novo em {r['mountpoint']} (estava {r['was']})", flush=True)
+            else:
+                print(f"[Storage] Não consegui montar {r['mountpoint']}: {r['error']}", flush=True)
+    except Exception as e:
+        print(f"[Storage] Restore mounts failed: {e}", flush=True)
 
 
 def _prewarm_store():
