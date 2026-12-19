@@ -156,7 +156,7 @@ function LoginUserScreen({ onDone }) {
       auth.setUser(user, remember)
       auth.setPass(password, remember)
       await applyServerPrefs()
-      onDone()
+      onDone(user)
     } catch {
       setError('Usuário ou senha incorretos')
     } finally {
@@ -297,12 +297,77 @@ function LoginKeyScreen({ onDone }) {
   )
 }
 
+// ─── First login with a generated password: choose a new one ─────────────────
+function ChangeInitialPasswordScreen({ user, onDone }) {
+  const [password, setPassword] = useState('')
+  const [confirm,  setConfirm]  = useState('')
+  const [show,     setShow]     = useState(false)
+  const [loading,  setLoading]  = useState(false)
+  const [error,    setError]    = useState('')
+
+  async function submit(e) {
+    e.preventDefault()
+    setError('')
+    if (password.length < 8)   { setError('Mínimo 8 caracteres');      return }
+    if (password !== confirm)  { setError('As senhas não conferem');   return }
+    const current = auth.getPass()
+    if (password === current)  { setError('Escolha uma senha diferente da gerada'); return }
+    setLoading(true)
+    try {
+      await api.users.changePassword(user.username, current, password)
+      const remember = auth.isRemembered()
+      auth.setPass(password, remember)
+      auth.setUser({ ...user, must_change_password: false }, remember)
+      onDone()
+    } catch (err) {
+      setError(err.message || 'Não foi possível trocar a senha')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  return (
+    <div className="w-full max-w-sm mx-4">
+      <div className="text-center mb-8">
+        <div className="inline-flex items-center justify-center w-16 h-16 mb-4">
+          <img src="/logo.svg" alt="Pulse" className="w-16 h-16" />
+        </div>
+        <h1 className="text-2xl font-bold text-white">Crie sua senha</h1>
+        <p className="text-sm text-white/40 mt-1">Você entrou com a senha gerada na instalação. Escolha uma nova para continuar.</p>
+      </div>
+      <form onSubmit={submit} className="bg-white/5 backdrop-blur-md border border-white/10 rounded-2xl p-6 space-y-4">
+        <div>
+          <label className="text-xs text-white/50 mb-1.5 block">Nova senha</label>
+          <div className="relative">
+            <input type={show ? 'text' : 'password'} value={password} onChange={e => setPassword(e.target.value)} autoFocus
+              className="w-full bg-white/5 border border-white/10 text-white text-sm rounded-xl px-4 py-2.5 pr-10 focus:outline-none focus:border-indigo-500/60" />
+            <button type="button" onClick={() => setShow(s => !s)} className="absolute right-3 top-1/2 -translate-y-1/2 text-white/30 hover:text-white/60">
+              {show ? <EyeOff size={15} /> : <Eye size={15} />}
+            </button>
+          </div>
+        </div>
+        <div>
+          <label className="text-xs text-white/50 mb-1.5 block">Confirmar senha</label>
+          <input type={show ? 'text' : 'password'} value={confirm} onChange={e => setConfirm(e.target.value)}
+            className="w-full bg-white/5 border border-white/10 text-white text-sm rounded-xl px-4 py-2.5 focus:outline-none focus:border-indigo-500/60" />
+        </div>
+        {error && <p className="text-xs text-red-400">{error}</p>}
+        <button type="submit" disabled={!password || !confirm || loading}
+          className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-sm font-medium disabled:opacity-40">
+          {loading ? 'Salvando...' : 'Salvar e entrar'}
+        </button>
+      </form>
+    </div>
+  )
+}
+
 // ─── AuthGate ─────────────────────────────────────────────────────────────────
 export default function AuthGate({ children }) {
   const [status, setStatus]       = useState(null)
   const [checking, setChecking]   = useState(true)
   const [bootError, setBootError] = useState('')
   const [verified, setVerified]   = useState(false)
+  const [mustChange, setMustChange] = useState(null) // user that still has the generated password
 
   function checkStatus() {
     setChecking(true)
@@ -327,7 +392,8 @@ export default function AuthGate({ children }) {
                 auth.setUser(u, remember)
                 auth.setPass(pass, remember)
                 await applyServerPrefs()
-                setVerified(true)
+                if (u.must_change_password) setMustChange(u)
+                else setVerified(true)
               })
               .catch(() => auth.clear())
               .finally(() => setChecking(false))
@@ -379,12 +445,23 @@ export default function AuthGate({ children }) {
 
   if (verified) return children
 
+  if (mustChange) {
+    return (
+      <div className="relative flex h-screen items-center justify-center bg-[#0a0c12] overflow-hidden">
+        <Background />
+        <div className="relative z-10 w-full flex justify-center">
+          <ChangeInitialPasswordScreen user={mustChange} onDone={() => { setMustChange(null); setVerified(true) }} />
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div className="relative flex h-screen items-center justify-center bg-[#0a0c12] overflow-hidden">
       <Background />
       <div className="relative z-10 w-full flex justify-center">
         {status.setup_required ? <SetupUserScreen onDone={() => setVerified(true)} /> :
-         status.multi_user    ? <LoginUserScreen onDone={() => setVerified(true)} /> :
+         status.multi_user    ? <LoginUserScreen onDone={(u) => { if (u?.must_change_password) setMustChange(u); else setVerified(true) }} /> :
                                 <LoginKeyScreen  onDone={() => setVerified(true)} />}
       </div>
     </div>

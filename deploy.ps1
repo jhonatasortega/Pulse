@@ -101,6 +101,9 @@ services:
     }
     ssh "$Target" "cd $RemoteDir && docker compose up -d --build --remove-orphans"
     $AccessUrl = $Target.Split('@')[-1]
+    # Só no primeiro início: o Pulse mostra a senha gerada do admin uma vez no log
+    Start-Sleep -Seconds 5
+    ssh "$Target" "docker logs pulse_backend 2>&1 | grep -A4 'Pulse: primeiro acesso' | tail -5"
 }
 
 Write-Host "`nPulse Deployed! Access: http://$($AccessUrl):3000" -ForegroundColor Green

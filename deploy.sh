@@ -33,6 +33,10 @@ rsync -avz --progress \
 echo "==> Building and starting containers..."
 ssh "$TARGET" "cd '$REMOTE_DIR' && docker compose up -d --build --remove-orphans"
 
+# First start only: Pulse prints the generated admin password once in its log
+sleep 5
+ssh "$TARGET" "docker logs pulse_backend 2>&1 | grep -A4 'Pulse: primeiro acesso' | tail -5" || true
+
 echo ""
 echo "Pulse deployed to $TARGET"
 echo "  Access: http://$(echo "$TARGET" | cut -d@ -f2):3000"

@@ -125,6 +125,7 @@ def update_user(username: str, password: Optional[str] = None, role: Optional[st
             salt = secrets.token_hex(16)
             users[username]["salt"]     = salt
             users[username]["password"] = _hash_password_pbkdf2(password, salt)
+            users[username].pop("must_change_password", None)
         _save_users_unlocked(users)
         return {"username": username, "role": users[username]["role"]}
 
@@ -162,7 +163,53 @@ def verify_password(username: str, password: str) -> Optional[dict]:
             "username": username,
             "role": user["role"],
             "display_name": user.get("display_name", username),
+            "must_change_password": bool(user.get("must_change_password")),
         }
+
+
+def generate_password() -> str:
+    """Strong random password, easy to copy from a log (about 96 bits)."""
+    return secrets.token_urlsafe(12)
+
+
+def ensure_initial_admin(api_key_configured: bool = False) -> Optional[str]:
+    """
+    First start: when there are no users (and no PULSE_API_KEY / auth.json key mode), create the
+    "admin" user with a random password, keep only its hash, and return the password so the caller
+    can print it once. Returns None when nothing was created.
+    """
+    if api_key_configured:
+        return None
+    password = generate_password()
+    with _USERS_LOCK:
+        users = _load_users()
+        if users:
+            return None
+        salt = secrets.token_hex(16)
+        users["admin"] = {
+            "role":                 "admin",
+            "display_name":         "Admin",
+            "salt":                 salt,
+            "password":             _hash_password_pbkdf2(password, salt),
+            "must_change_password": True,
+        }
+        _save_users_unlocked(users)
+    return password
+
+
+def reset_password(username: str = "admin") -> str:
+    """Give a user a new random password (for a lost admin password). Returns the new password."""
+    password = generate_password()
+    with _USERS_LOCK:
+        users = _load_users()
+        if username not in users:
+            raise ValueError(f"User '{username}' not found")
+        salt = secrets.token_hex(16)
+        users[username]["salt"] = salt
+        users[username]["password"] = _hash_password_pbkdf2(password, salt)
+        users[username]["must_change_password"] = True
+        _save_users_unlocked(users)
+    return password
 
 
 def any_users_exist() -> bool:
