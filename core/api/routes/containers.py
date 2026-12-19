@@ -13,6 +13,11 @@ class VolumeSpec(BaseModel):
     mode: str = "rw"
 
 
+class NetworkRequest(BaseModel):
+    network: str
+    aliases: List[str] = []
+
+
 class RecreateRequest(BaseModel):
     env: dict
     restart_policy: Optional[str] = None
@@ -97,6 +102,41 @@ def update_container_config(name_or_id: str, req: RecreateRequest):
     try:
         volumes = [v.model_dump() for v in req.volumes] if req.volumes is not None else None
         return docker_service.recreate_container(name_or_id, req.env, req.restart_policy, volumes)
+    except docker.errors.NotFound as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        raise HTTPException(500, str(e))
+
+
+@router.get("/{name_or_id}/networks")
+def get_container_networks(name_or_id: str):
+    try:
+        return docker_service.get_container_networks(name_or_id)
+    except docker.errors.NotFound as e:
+        raise HTTPException(404, str(e))
+    except Exception as e:
+        raise HTTPException(500, str(e))
+
+
+@router.post("/{name_or_id}/networks")
+def connect_container_network(name_or_id: str, req: NetworkRequest):
+    """Join a Docker network now; the choice is kept when Pulse recreates the container."""
+    try:
+        return docker_service.connect_network(name_or_id, req.network, req.aliases)
+    except docker.errors.NotFound as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        raise HTTPException(500, str(e))
+
+
+@router.delete("/{name_or_id}/networks/{network}")
+def disconnect_container_network(name_or_id: str, network: str):
+    try:
+        return docker_service.disconnect_network(name_or_id, network)
     except docker.errors.NotFound as e:
         raise HTTPException(404, str(e))
     except ValueError as e:

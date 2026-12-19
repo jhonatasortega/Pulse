@@ -25,8 +25,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     procps \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy standalone docker CLI binary for container terminal exec
+# Copy standalone docker CLI binary for container terminal exec,
+# plus the compose plugin so `docker compose -p ...` works in Pulse's terminal
 COPY --from=docker-cli /usr/local/bin/docker /usr/bin/docker
+COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
 
 # Install Python deps (psutil has pre-built wheels for arm64)
 COPY core/requirements.txt /app/requirements.txt

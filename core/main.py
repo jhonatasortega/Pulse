@@ -4,6 +4,7 @@ from pathlib import Path
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Depends, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import FileResponse
@@ -88,6 +89,9 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Compress large JSON answers (the store list) — matters on Wi-Fi and phones
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 # API routes — must be registered BEFORE the static files mount
 app.include_router(containers.router, prefix="/api/containers", tags=["containers"])
