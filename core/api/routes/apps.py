@@ -47,6 +47,7 @@ class CustomInstallRequest(BaseModel):
     name: str
     icon_url: str = ""
     network: str = "bridge"
+    extra_networks: List[str] = []  # more Docker networks to join (e.g. pulse_default)
     ports: List[PortMapping] = []
     volumes: List[VolumeMapping] = []
     env: List[EnvVar] = []
@@ -319,6 +320,16 @@ def custom_install(req: CustomInstallRequest, background_tasks: BackgroundTasks)
     if req.network and req.network != "bridge":
         config["network"] = req.network
 
+    extra_networks = []
+    for n in req.extra_networks or []:
+        n = (n or "").strip()
+        if n and n not in ("host", "none", req.network or "bridge") and n not in extra_networks:
+            extra_networks.append(n)
+    if extra_networks:
+        if req.network in ("host", "none"):
+            raise HTTPException(400, "Redes extras não funcionam com rede host/none")
+        config["extra_networks"] = extra_networks
+
     try:
         state = {
             "id": app_id,
@@ -330,6 +341,7 @@ def custom_install(req: CustomInstallRequest, background_tasks: BackgroundTasks)
             "is_custom": not bool(req.app_id),
             "config": config,
             "env_overrides": environment,
+            "networks": ([req.network] if req.network not in ("host", "none") else []) + extra_networks,
         }
         if req.app_id:
             tmpl = app_service.resolve_template(req.app_id)

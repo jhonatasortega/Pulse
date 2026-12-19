@@ -80,6 +80,15 @@ def serialize_container(c) -> dict:
 
     image_name = c.attrs.get("Config", {}).get("Image", "unknown")
 
+    labels = dict(c.labels or {})
+    try:
+        from . import icon_service
+        custom_icon = icon_service.get_icon(c.name, labels.get("com.docker.compose.project"))
+        if custom_icon:
+            labels["pulse.icon"] = custom_icon  # user's choice wins over the template's icon
+    except Exception:
+        custom_icon = ""
+
     return {
         "id": c.short_id,
         "full_id": c.id,
@@ -89,7 +98,9 @@ def serialize_container(c) -> dict:
         "state": c.attrs.get("State", {}),
         "ports": ports,
         "created": c.attrs.get("Created", ""),
-        "labels": c.labels or {},
+        "labels": labels,
+        "icon_key": (c.labels or {}).get("com.docker.compose.project") or c.name,
+        "custom_icon": bool(custom_icon),
     }
 
 
@@ -275,6 +286,126 @@ def get_container_config(name_or_id: str) -> dict:
     }
 
 
+_DEFAULT_NETWORKS = ("default", "bridge", "host", "none")
+
+
+def _is_isolated_mode(net_mode: Optional[str]) -> bool:
+    """host / none / container:<id> modes cannot join other networks."""
+    return bool(net_mode) and (net_mode in ("host", "none") or net_mode.startswith("container:"))
+
+
+def networks_from_attrs(attrs: dict) -> dict:
+    """{network_name: [aliases]} for the networks a container is attached to (aliases exclude its own id)."""
+    cid = attrs.get("Id") or ""
+    own = {cid, cid[:12]} if cid else set()
+    result = {}
+    nets = ((attrs.get("NetworkSettings") or {}).get("Networks")) or {}
+    for net_name, info in nets.items():
+        aliases = [a for a in ((info or {}).get("Aliases") or []) if a and a not in own]
+        result[net_name] = aliases
+    return result
+
+
+def _saved_app_networks(app_id: Optional[str]) -> list:
+    if not app_id:
+        return []
+    try:
+        from . import app_service
+        state = app_service.get_installed_app(app_id) or {}
+        return [n for n in (state.get("networks") or []) if isinstance(n, str) and n]
+    except Exception:
+        return []
+
+
+def _connect(client, container_id: str, network: str, aliases: Optional[list] = None):
+    try:
+        client.api.connect_container_to_network(container_id, network, aliases=aliases or None)
+    except docker.errors.APIError as e:
+        # Already attached is fine
+        if "already exists" in str(e).lower():
+            return
+        raise
+
+
+def list_networks() -> list:
+    """Docker networks that a container can join (skips host/none)."""
+    result = []
+    for n in get_client().networks.list():
+        if n.name in ("host", "none"):
+            continue
+        result.append({
+            "id": n.short_id,
+            "name": n.name,
+            "driver": n.attrs.get("Driver"),
+            "scope": n.attrs.get("Scope"),
+        })
+    result.sort(key=lambda n: (n["name"] != "bridge", n["name"]))
+    return result
+
+
+def get_container_networks(name_or_id: str) -> dict:
+    c = get_container(name_or_id)
+    net_mode = (c.attrs.get("HostConfig") or {}).get("NetworkMode") or ""
+    nets = networks_from_attrs(c.attrs)
+    return {
+        "network_mode": net_mode,
+        "editable": not _is_isolated_mode(net_mode) and not _is_core_container(c),
+        "networks": [{"name": n, "aliases": a} for n, a in nets.items()],
+    }
+
+
+def _remember_app_networks(c):
+    """Save the container's current networks in its Pulse app state, so they survive a reinstall/update."""
+    app_id = (c.labels or {}).get("pulse.app")
+    if not app_id:
+        return
+    try:
+        from . import app_service
+        state = app_service.get_installed_app(app_id)
+        if not state:
+            return
+        c.reload()
+        state["networks"] = list(networks_from_attrs(c.attrs).keys())
+        app_service.save_app_state(app_id, state)
+    except Exception as e:
+        print(f"[DockerService] Could not save networks for {app_id}: {e}")
+
+
+def connect_network(name_or_id: str, network: str, aliases: Optional[list] = None) -> dict:
+    network = (network or "").strip()
+    if not network:
+        raise ValueError("Informe a rede")
+    if network in ("host", "none"):
+        raise ValueError("Use host/none só na instalação: elas não se combinam com outras redes")
+    c = get_container(name_or_id)
+    if _is_core_container(c):
+        raise ValueError("Cannot change networks of the Pulse core container")
+    if _is_isolated_mode((c.attrs.get("HostConfig") or {}).get("NetworkMode")):
+        raise ValueError("Este container usa rede host/none e não pode entrar em outras redes")
+    client = get_client()
+    try:
+        client.networks.get(network)
+    except docker.errors.NotFound:
+        raise ValueError(f"Rede '{network}' não existe")
+    _connect(client, c.id, network, [a for a in (aliases or []) if a])
+    _remember_app_networks(c)
+    return get_container_networks(c.id)
+
+
+def disconnect_network(name_or_id: str, network: str) -> dict:
+    c = get_container(name_or_id)
+    if _is_core_container(c):
+        raise ValueError("Cannot change networks of the Pulse core container")
+    nets = networks_from_attrs(c.attrs)
+    if network not in nets:
+        raise ValueError(f"O container não está na rede '{network}'")
+    if len(nets) <= 1:
+        raise ValueError("O container precisa ficar em pelo menos uma rede")
+    get_client().api.disconnect_container_from_network(c.id, network)
+    _remember_app_networks(c)
+    return get_container_networks(c.id)
+
+
 def recreate_container(
     name_or_id: str,
     new_env: dict,
@@ -362,19 +493,50 @@ def recreate_container(
             if d.get("PathOnHost") and d.get("PathInContainer")
         ]
 
+    client = get_client()
+    current_nets = networks_from_attrs(attrs)
     net_mode = host_cfg.get("NetworkMode")
-    if net_mode and net_mode not in ("default", "bridge"):
+    primary = None
+    if net_mode and net_mode in current_nets and net_mode not in _DEFAULT_NETWORKS:
+        # Custom primary network: attach at create time, keeping its aliases (e.g. compose service name)
+        primary = net_mode
+        run_kwargs["network"] = net_mode
+        aliases = current_nets[net_mode]
+        if aliases:
+            run_kwargs["networking_config"] = {net_mode: client.api.create_endpoint_config(aliases=aliases)}
+    elif net_mode and net_mode not in ("default", "bridge"):
         run_kwargs["network_mode"] = net_mode
+        primary = net_mode
+
+    # Every other network the container was on (e.g. added by hand with `docker network connect`)
+    # plus the ones saved for the app, so a recreate never drops them.
+    extra_nets = {}
+    if not _is_isolated_mode(net_mode):
+        for net, aliases in current_nets.items():
+            if net != primary and not (primary is None and net == "bridge"):
+                extra_nets[net] = aliases
+        for net in _saved_app_networks(labels.get("pulse.app")):
+            if net != primary and net not in extra_nets and not (primary is None and net == "bridge"):
+                extra_nets[net] = []
 
     backup_name = f"{name}__pulse_old"
     if was_running:
         c.stop(timeout=10)
     c.rename(backup_name)
 
-    client = get_client()
+    container = None
     try:
-        container = client.containers.run(**run_kwargs)
+        run_kwargs.pop("detach", None)
+        container = client.containers.create(**run_kwargs)
+        for net, aliases in extra_nets.items():
+            _connect(client, container.id, net, aliases)
+        container.start()
     except Exception:
+        if container is not None:
+            try:
+                container.remove(force=True)
+            except Exception:
+                pass
         # Rollback original container if creation fails
         try:
             c.rename(name)
@@ -403,6 +565,7 @@ def recreate_container(
                 state["container_name"] = serialized["name"]
                 state["status"] = serialized["status"]
                 state["env_overrides"] = new_env
+                state["networks"] = list(networks_from_attrs(container.attrs).keys())
                 if "config" in state and isinstance(state["config"], dict):
                     state["config"]["environment"] = new_env
                     state["config"]["restart"] = restart_name
@@ -468,6 +631,28 @@ def run_container(config: dict) -> dict:
     if config.get("healthcheck"):
         run_kwargs["healthcheck"] = config["healthcheck"]
 
-    container = client.containers.run(**run_kwargs)
+    extra_networks = [
+        n for n in (config.get("extra_networks") or [])
+        if isinstance(n, str) and n.strip() and n not in ("host", "none", config.get("network") or "bridge")
+    ]
+    if extra_networks and config.get("network") in ("host", "none"):
+        raise ValueError("Redes extras não funcionam com rede host/none")
+
+    if extra_networks:
+        # Create, join every network, then start, so the app never runs without them
+        run_kwargs.pop("detach", None)
+        container = client.containers.create(**run_kwargs)
+        try:
+            for net in extra_networks:
+                _connect(client, container.id, net.strip())
+            container.start()
+        except Exception:
+            try:
+                container.remove(force=True)
+            except Exception:
+                pass
+            raise
+    else:
+        container = client.containers.run(**run_kwargs)
     container.reload()
     return serialize_container(container)
