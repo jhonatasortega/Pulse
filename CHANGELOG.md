@@ -3,6 +3,34 @@
 Cada versão do Pulse tem uma tag `vX.Y.Z` e uma release no GitHub com as notas abaixo.
 Este arquivo também vai dentro da imagem, então a tela **Sobre** mostra as notas mesmo sem internet.
 
+## v1.3.0 — 2026-12-19
+
+### Novidades
+
+- **Atualizar o Pulse pelo app.** Quando há uma versão nova, o painel **Sobre** mostra **Atualizar para vX.Y.Z** (só admin). O Pulse baixa a imagem pronta da release no GitHub Container Registry sem sair do ar, troca o próprio container mantendo volumes, portas, redes e configuração, e volta a versão anterior sozinho se a nova não responder. Cada release publicada passa a gerar a imagem para arm64 e amd64.
+- **Apps de vários serviços.** O Pulse instala um docker-compose inteiro como um app só (`docker compose -p`), gera as chaves que o compose pede na instalação e guarda o compose e o `.env` em `data/apps/<app>/`. Em **Configurar**, dá para editar os dois e reaplicar tudo, mantendo as chaves. Em **Instalar Manualmente**, um compose com vários serviços ganha **Instalar o compose inteiro**.
+- **App Serviços de IA na loja.** Code Sandbox do n8n e SearXNG na rede `pulse_default`, sem portas expostas e com as chaves geradas na instalação.
+- **Senha do admin gerada na instalação.** No primeiro início, o Pulse cria o usuário `admin` com uma senha aleatória e mostra a senha uma vez no log. No primeiro login, pede uma senha nova. Perdeu? `docker exec -it pulse_backend python /app/reset_admin_password.py`. Passo a passo no novo `INSTALL.md`.
+- **Redes de um app.** A tela **Config** de qualquer container permite entrar e sair de redes do Docker na hora, e a escolha continua valendo quando o Pulse recria ou atualiza o app. **Instalar Manualmente** lista as redes existentes (como `pulse_default`) e aceita redes extras.
+- **Ícone de qualquer app**, inclusive os subidos por compose no terminal: URL ou imagem enviada, na tela **Config** do container.
+- **Gerenciador de arquivos:** botões **Copiar caminho** e **Abrir terminal aqui** (o terminal já abre na pasta).
+- **Plugin `docker compose`** na imagem do Pulse, para usar no terminal.
+- **Papéis de parede próprios** (Silent Moon e Vallerian) servidos pelo Pulse, no lugar das fotos de sites externos.
+
+### Melhorias
+
+- **Loja mais rápida.** A lista de cada loja fica guardada em disco e no navegador, abre na hora e se atualiza em segundo plano; os downloads são condicionais (não baixam de novo o que não mudou), as respostas vão comprimidas e a grade carrega em páginas.
+- **Recriar um container mantém todas as redes**, com os nomes (aliases) de cada uma.
+
+### Segurança
+
+- Um Pulse recém-instalado não fica mais aberto sem login até alguém criar a conta.
+
+### Para desenvolvedores
+
+- **CI** em todo PR para a `main`: build do backend, do frontend e da imagem arm64 e amd64.
+- O frontend da imagem é compilado na plataforma de quem faz o build, sem emulação.
+
 ## v1.2.2 — 2026-12-17
 
 ### Correções
