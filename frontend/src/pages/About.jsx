@@ -84,11 +84,60 @@ const STEP_LABEL = {
   checking: 'Esperando o Pulse novo responder…',
 }
 
+// The four steps on the bar; "starting" and "swapping" are both the swap
+const STEPS = [
+  { label: 'Baixar',    states: ['pulling'] },
+  { label: 'Trocar',    states: ['starting', 'swapping'] },
+  { label: 'Verificar', states: ['checking'] },
+  { label: 'Pronto',    states: ['done'] },
+]
+
+function fmtMB(bytes) {
+  return `${(bytes / (1024 * 1024)).toFixed(bytes >= 100 * 1024 * 1024 ? 0 : 1)} MB`
+}
+
+function UpdateProgress({ step, progress, downloaded, total, message }) {
+  const current = Math.max(0, STEPS.findIndex(s => s.states.includes(step)))
+  const pulling = step === 'pulling'
+  const pct = Math.max(0, Math.min(100, progress || 0))
+  return (
+    <div className="space-y-2 text-xs text-indigo-200 bg-indigo-500/10 border border-indigo-500/30 rounded-xl px-3 py-2.5">
+      <ol className="flex items-center gap-1">
+        {STEPS.map((s, i) => (
+          <li key={s.label} className="flex-1 flex items-center gap-1 min-w-0">
+            <span className={`flex-shrink-0 w-4 h-4 rounded-full flex items-center justify-center text-[9px] font-semibold ${
+              i < current ? 'bg-indigo-500 text-white' : i === current ? 'border border-indigo-300 text-indigo-100' : 'border border-[#334155] text-[#64748b]'
+            }`}>
+              {i < current ? <CheckCircle2 size={10} /> : i + 1}
+            </span>
+            <span className={`truncate text-[11px] ${i <= current ? 'text-indigo-100' : 'text-[#64748b]'}`}>{s.label}</span>
+          </li>
+        ))}
+      </ol>
+      <div className="h-1.5 rounded-full bg-[#1e2130] overflow-hidden">
+        {pulling
+          ? <div className="h-full bg-indigo-500 transition-[width] duration-700" style={{ width: `${pct}%` }} />
+          : <div className="h-full w-full bg-indigo-500/70 animate-pulse" />}
+      </div>
+      <p className="flex items-center gap-2">
+        <Loader2 size={12} className="animate-spin flex-shrink-0" />
+        <span className="truncate">
+          {pulling
+            ? `Baixando a imagem: ${pct}%${total > 0 ? ` (${fmtMB(Math.min(downloaded || 0, total))} de ${fmtMB(total)})` : ''}`
+            : message}
+        </span>
+      </p>
+    </div>
+  )
+}
+
 function UpdateBox({ latestTag, currentTag }) {
   const target = (latestTag || '').replace(/^v/, '')
   const [phase, setPhase] = useState('idle') // idle | running | done | failed
   const [message, setMessage] = useState('')
   const [logs, setLogs] = useState('')
+  const [step, setStep] = useState('pulling')
+  const [pull, setPull] = useState({ progress: 0, downloaded: 0, total: 0 })
   const timer = useRef(null)
   const startedAt = useRef(0)
 
@@ -96,7 +145,7 @@ function UpdateBox({ latestTag, currentTag }) {
     // An update started before this panel was opened (or before a reload)
     api.system.updateStatus().then(s => {
       if (['pulling', 'starting', 'swapping', 'checking'].includes(s.state) && s.target === target) {
-        setPhase('running'); startedAt.current = Date.now(); poll()
+        setPhase('running'); setStep(s.state); setMessage(STEP_LABEL[s.state] || ''); startedAt.current = Date.now(); poll()
       } else if (s.state === 'failed' && s.target === target) {
         setPhase('failed'); setMessage(s.message || ''); setLogs(s.logs || '')
       }
@@ -118,9 +167,14 @@ function UpdateBox({ latestTag, currentTag }) {
           setPhase('failed'); setMessage(s.message || 'A atualização falhou'); setLogs(s.logs || '')
           return
         }
+        if (s.state) setStep(s.state)
+        if (s.state === 'pulling') {
+          setPull({ progress: s.progress || 0, downloaded: s.downloaded_bytes || 0, total: s.total_bytes || 0 })
+        }
         setMessage(STEP_LABEL[s.state] || 'Atualizando…')
       } catch {
         // API down for a moment: the container is being swapped
+        setStep('swapping')
         setMessage(STEP_LABEL.swapping)
       }
       if (Date.now() - startedAt.current > 10 * 60 * 1000) {
@@ -135,6 +189,7 @@ function UpdateBox({ latestTag, currentTag }) {
   async function start() {
     if (!confirm(`Atualizar o Pulse de ${currentTag} para ${latestTag}?\n\nO Pulse fica fora do ar por alguns segundos durante a troca. Se a versão nova não subir, a atual volta sozinha.`)) return
     setPhase('running'); setMessage(STEP_LABEL.pulling); setLogs('')
+    setStep('pulling'); setPull({ progress: 0, downloaded: 0, total: 0 })
     startedAt.current = Date.now()
     try {
       await api.system.startUpdate(target)
@@ -155,9 +210,7 @@ function UpdateBox({ latestTag, currentTag }) {
         </button>
       )}
       {phase === 'running' && (
-        <p className="flex items-center gap-2 text-xs text-indigo-200 bg-indigo-500/10 border border-indigo-500/30 rounded-xl px-3 py-2">
-          <Loader2 size={13} className="animate-spin flex-shrink-0" />{message}
-        </p>
+        <UpdateProgress step={step} message={message} {...pull} />
       )}
       {phase === 'done' && (
         <p className="flex items-center gap-2 text-xs text-green-300 bg-green-500/10 border border-green-500/30 rounded-xl px-3 py-2">

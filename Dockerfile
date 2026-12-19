@@ -1,17 +1,22 @@
-# ─── Stage 1: Build React frontend (uses pre-built dist if synced, else builds) ─
+# ─── Stage 1: Build React frontend ───────────────────────────────────────────
 # Runs on the machine doing the build (its output is plain static files). Building it under
 # QEMU for arm64 crashed node with "Illegal instruction" in CI; the Pi (Docker with BuildKit)
 # builds natively either way.
+# deploy.sh/deploy.ps1 build frontend/dist on the PC to save time on the Pi. That dist is only
+# used when its .pulse-version (written by `npm run build`) matches VERSION, so a dist left over
+# from an older deploy can't ship an old interface inside a new Pulse.
 FROM --platform=$BUILDPLATFORM node:20-alpine AS frontend-builder
 WORKDIR /frontend
 ENV NODE_OPTIONS="--max-old-space-size=512"
+COPY VERSION /VERSION
 COPY frontend/ ./
-RUN if [ ! -f dist/index.html ]; then \
-      echo "[Pulse] Building frontend with Vite..." && \
+RUN if [ -f dist/index.html ] && [ "$(cat dist/.pulse-version 2>/dev/null)" = "$(cat /VERSION)" ]; then \
+      echo "[Pulse] Using pre-built frontend/dist for v$(cat /VERSION)"; \
+    else \
+      echo "[Pulse] Building frontend v$(cat /VERSION) with Vite..." && \
+      rm -rf dist && \
       npm ci --no-audit --no-fund && \
       npm run build; \
-    else \
-      echo "[Pulse] Using pre-built frontend/dist"; \
     fi
 
 # ─── Stage 2: Lightweight static Docker CLI binary (no daemon bloat) ─────────
