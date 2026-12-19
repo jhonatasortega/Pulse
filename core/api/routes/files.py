@@ -4,10 +4,11 @@ import re
 import subprocess
 from pathlib import Path
 from urllib.parse import quote
-from fastapi import APIRouter, HTTPException, UploadFile, File
+from fastapi import APIRouter, HTTPException, UploadFile, File, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from services import docker_service, file_service
+from api.auth import issue_ticket
 
 router = APIRouter()
 
@@ -231,6 +232,24 @@ def apply_hosts_entry(req: HostsEntryRequest):
         raise HTTPException(403, "Sem permissão para editar /etc/hosts")
     except Exception as e:
         raise HTTPException(500, str(e))
+
+
+class DownloadTicketRequest(BaseModel):
+    path: str
+
+
+@router.post("/download-ticket")
+def download_ticket(req: DownloadTicketRequest, request: Request):
+    """A link that downloads one file once, within a minute, with no password in it."""
+    try:
+        p = file_service._safe_path(req.path)
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    if not p.is_file():
+        raise HTTPException(404, "Not a file")
+    user = getattr(request.state, "user", None) or {"username": "admin", "role": "admin"}
+    ticket = issue_ticket(user, "/api/files/download", req.path)
+    return {"url": f"/api/files/download?path={quote(req.path, safe='')}&ticket={ticket}"}
 
 
 @router.get("/download")

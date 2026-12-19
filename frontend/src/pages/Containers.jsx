@@ -12,6 +12,8 @@ import {
   Folder, FolderOpen, ArrowUp, Network, Image as ImageIcon, Upload,
 } from 'lucide-react'
 import { confirmAction, showError } from '../components/Feedback'
+import { imageFileToDataUrl } from '../components/IconField'
+import { PortsEditor, portsFromConfig, samePorts } from '../components/PortsEditor'
 
 // ─── DNS setup wizard ─────────────────────────────────────────────────────────
 function DnsSetupModal({ onClose }) {
@@ -473,34 +475,6 @@ function NetworksSection({ container }) {
 }
 
 // ─── Icon (any app, including ones started by compose in a terminal) ──────────
-function imageFileToDataUrl(file) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onerror = () => reject(new Error('Não consegui ler a imagem'))
-    reader.onload = () => {
-      const src = reader.result
-      if (file.type === 'image/svg+xml') {
-        if (src.length > 140 * 1024) reject(new Error('SVG grande demais (máximo ~100 KB)'))
-        else resolve(src)
-        return
-      }
-      const img = new window.Image()
-      img.onerror = () => reject(new Error('Arquivo não é uma imagem válida'))
-      img.onload = () => {
-        const max = 128
-        const scale = Math.min(1, max / Math.max(img.width, img.height))
-        const canvas = document.createElement('canvas')
-        canvas.width = Math.max(1, Math.round(img.width * scale))
-        canvas.height = Math.max(1, Math.round(img.height * scale))
-        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height)
-        resolve(canvas.toDataURL('image/png'))
-      }
-      img.src = src
-    }
-    reader.readAsDataURL(file)
-  })
-}
-
 function IconSection({ container, onChanged }) {
   const key = container.icon_key || container.labels?.['com.docker.compose.project'] || container.name
   const current = container.labels?.['pulse.icon'] || ''
@@ -574,6 +548,8 @@ function ConfigTab({ container, onSaved }) {
   const [picker, setPicker]     = useState(null) // { index } — index null adds a new volume
   const [saving, setSaving]     = useState(false)
   const [saveError, setSaveError] = useState('')
+  const [portRows, setPortRows] = useState([])
+  const [origPorts, setOrigPorts] = useState([])
   const isCore = container.labels?.['pulse.core'] === 'true' || container.name === 'pulse_backend'
   const canEditVolumes = !isCore && auth.isAdmin()
 
@@ -588,6 +564,8 @@ function ConfigTab({ container, onSaved }) {
         setRestart(cfg.restart_policy || 'unless-stopped')
         setVolRows((cfg.volumes || []).map(v => ({ ...v })))
         setVolsDirty(false)
+        const p = portsFromConfig(cfg)
+        setPortRows(p); setOrigPorts(p)
       })
       .catch(e => { if (!cancelled) setLoadErr(e.message) })
     return () => { cancelled = true }
@@ -639,7 +617,12 @@ function ConfigTab({ container, onSaved }) {
     try {
       const env = {}
       envRows.forEach(({ k, v }) => { if (k.trim()) env[k.trim()] = v })
-      await api.containers.updateConfig(container.id, env, restart, volumes)
+      const portsChanged = !samePorts(portRows, origPorts)
+      if (portsChanged && portRows.some(p => !p.host_port || !p.container_port)) {
+        setSaveError('Preencha as duas portas de cada linha (no Raspberry e no container).')
+        return
+      }
+      await api.containers.updateConfig(container.id, env, restart, volumes, portsChanged ? portRows : undefined)
       bust('dash_groups', 'store_installed')
       window.dispatchEvent(new Event('pulse-apps-changed'))
       onSaved()
@@ -770,15 +753,9 @@ function ConfigTab({ container, onSaved }) {
 
         <IconSection container={container} />
 
-        {Object.keys(config.ports).length > 0 && (
-          <div>
-            <label className="text-xs text-[#64748b] uppercase tracking-wider font-medium block mb-2">Portas</label>
-            <div className="space-y-1">
-              {Object.entries(config.ports).map(([k, v]) => (
-                <p key={k} className="text-xs text-[#94a3b8] font-mono bg-[#0f1117] border border-[#2a2d3e] rounded px-3 py-1.5">{v} → {k}</p>
-              ))}
-            </div>
-          </div>
+        {(canEditVolumes || portRows.length > 0) && (
+          <PortsEditor rows={portRows} onChange={setPortRows} disabled={!canEditVolumes}
+            hostNetwork={config.network_mode === 'host'} />
         )}
       </div>
       {!isCore && auth.isAdmin() && (

@@ -387,6 +387,9 @@ function FileBrowser({ initialPath, onBack, clipboard, setClipboard }) {
   const [mkdirOpen, setMkdirOpen] = useState(false)
   const [newFileOpen, setNewFileOpen] = useState(false)
   const [editorTarget, setEditorTarget] = useState(null)
+  const [selected, setSelected] = useState(() => new Set())
+  const [deleting, setDeleting] = useState(false)
+  const anchorRef = useRef(null)
   const uploadRef = useRef(null)
   const errTimerRef = useRef(null)
   const copiedTimerRef = useRef(null)
@@ -429,6 +432,8 @@ function FileBrowser({ initialPath, onBack, clipboard, setClipboard }) {
       const data = await api.files.browse(p)
       setDir(data)
       setPath(data.path)
+      setSelected(new Set())
+      anchorRef.current = null
     } catch (e) {
       if (!dir) setFatalError(e.message)
       else showError(e.message)
@@ -439,9 +444,87 @@ function FileBrowser({ initialPath, onBack, clipboard, setClipboard }) {
 
   useEffect(() => { browse(initialPath) }, [initialPath]) // eslint-disable-line
 
+  // ─── Selection: one click selects, Ctrl/⌘ adds or removes, Shift selects a range ───────
+  function clickEntry(e, entry, index) {
+    const list = dir?.entries || []
+    setSelected(prev => {
+      if (e.shiftKey && anchorRef.current != null) {
+        const from = list.findIndex(x => x.path === anchorRef.current)
+        if (from >= 0) {
+          const [a, b] = from < index ? [from, index] : [index, from]
+          const next = (e.ctrlKey || e.metaKey) ? new Set(prev) : new Set()
+          list.slice(a, b + 1).forEach(x => next.add(x.path))
+          return next
+        }
+      }
+      anchorRef.current = entry.path
+      if (e.ctrlKey || e.metaKey) {
+        const next = new Set(prev)
+        next.has(entry.path) ? next.delete(entry.path) : next.add(entry.path)
+        return next
+      }
+      return new Set([entry.path])
+    })
+  }
+
+  function toggleEntry(entry) {
+    anchorRef.current = entry.path
+    setSelected(prev => {
+      const next = new Set(prev)
+      next.has(entry.path) ? next.delete(entry.path) : next.add(entry.path)
+      return next
+    })
+  }
+
+  function toggleAll() {
+    const list = dir?.entries || []
+    setSelected(prev => (prev.size === list.length ? new Set() : new Set(list.map(x => x.path))))
+  }
+
+  async function deleteSelected() {
+    const list = (dir?.entries || []).filter(x => selected.has(x.path))
+    if (!list.length || deleting) return
+    const names = list.slice(0, 5).map(x => `• ${x.name}${x.type === 'dir' ? '/' : ''}`).join('\n')
+    const more = list.length > 5 ? `\ne mais ${list.length - 5}` : ''
+    const dirs = list.filter(x => x.type === 'dir').length
+    const ok = await confirmAction({
+      title: list.length === 1 ? `Apagar "${list[0].name}"?` : `Apagar ${list.length} itens?`,
+      message: `${names}${more}${dirs ? `\n\n${dirs === 1 ? 'A pasta é apagada' : 'As pastas são apagadas'} com tudo o que tem dentro.` : ''}`,
+      confirmLabel: list.length === 1 ? 'Apagar' : `Apagar ${list.length}`,
+      danger: true,
+    })
+    if (!ok) return
+    setDeleting(true)
+    const failed = []
+    for (const item of list) {
+      try { await api.files.delete(item.path) } catch (e) { failed.push(`${item.name}: ${e.message}`) }
+    }
+    setDeleting(false)
+    if (failed.length) showError(`Não consegui apagar ${failed.length} de ${list.length}: ${failed.slice(0, 3).join('; ')}`)
+    browse(path)
+  }
+
+  // Esc limpa a seleção, Delete apaga (com confirmação), Ctrl/⌘+A seleciona tudo
+  useEffect(() => {
+    function onKey(e) {
+      const t = e.target
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return
+      if (renameTarget || mkdirOpen || newFileOpen || editorTarget || document.querySelector('[role="dialog"]')) return
+      if (e.key === 'Escape' && selected.size) { setSelected(new Set()); return }
+      if ((e.key === 'Delete' || e.key === 'Backspace') && selected.size && isAdmin) { e.preventDefault(); deleteSelected(); return }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' && (dir?.entries || []).length) {
+        e.preventDefault()
+        setSelected(new Set((dir?.entries || []).map(x => x.path)))
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }) // re-bound each render so it sees the current selection
+
   function handleContextMenu(e, entry = null) {
     e.preventDefault()
     e.stopPropagation()
+    if (entry && !selected.has(entry.path)) { setSelected(new Set([entry.path])); anchorRef.current = entry.path }
     const margin = 8
     const menuW = 190, menuH = 320
     let x = e.clientX, y = e.clientY
@@ -469,11 +552,12 @@ function FileBrowser({ initialPath, onBack, clipboard, setClipboard }) {
         break
       case 'rename': setRenameTarget(entry); break
       case 'delete':
+        if (entry && selected.has(entry.path) && selected.size > 1) { await deleteSelected(); break }
         if (!await confirmAction({ title: `Apagar "${entry.name}"?`, message: entry.type === 'dir' ? 'A pasta e tudo o que tem dentro serão apagados.' : 'O arquivo será apagado.', confirmLabel: 'Apagar', danger: true })) break
         try { await api.files.delete(entry.path); browse(path) } catch (e) { showError(e.message) }
         break
       case 'download':
-        window.open(api.files.downloadUrl(entry.path), '_blank')
+        try { await api.files.download(entry.path) } catch (e) { showError(e.message) }
         break
       case 'copypath': copyPath(entry ? entry.path : path); break
       case 'terminal': openTerminalHere(entry && entry.type === 'dir' ? entry.path : path); break
@@ -579,6 +663,19 @@ function FileBrowser({ initialPath, onBack, clipboard, setClipboard }) {
         </div>
       </div>
 
+      {selected.size > 0 && (
+        <div className="mb-3 flex items-center gap-3 px-3 py-2 bg-indigo-500/10 border border-indigo-500/30 rounded-xl text-xs text-indigo-200 flex-shrink-0">
+          <span className="font-medium">{selected.size} {selected.size === 1 ? 'item selecionado' : 'itens selecionados'}</span>
+          {isAdmin && (
+            <button onClick={deleteSelected} disabled={deleting}
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-red-600/90 text-white hover:bg-red-500 disabled:opacity-50">
+              <Trash2 size={12} />{deleting ? 'Apagando…' : 'Excluir'}
+            </button>
+          )}
+          <button onClick={() => setSelected(new Set())} className="ml-auto text-[#94a3b8] hover:text-white">Limpar seleção</button>
+        </div>
+      )}
+
       {/* Content */}
       {loading ? (
         <div className="flex-1 flex items-center justify-center text-[#64748b]">Carregando...</div>
@@ -594,6 +691,12 @@ function FileBrowser({ initialPath, onBack, clipboard, setClipboard }) {
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-[#2a2d3e]">
+                <th className="w-8 pl-4 py-3">
+                  <input type="checkbox" aria-label="Selecionar tudo" className="accent-indigo-500 cursor-pointer"
+                    checked={entries.length > 0 && selected.size === entries.length}
+                    ref={el => { if (el) el.indeterminate = selected.size > 0 && selected.size < entries.length }}
+                    onChange={toggleAll} />
+                </th>
                 <th className="text-left px-5 py-3 text-xs text-[#64748b] font-medium uppercase tracking-wider">Nome</th>
                 <th className="text-left px-5 py-3 text-xs text-[#64748b] font-medium uppercase tracking-wider">Tamanho</th>
                 <th className="text-left px-5 py-3 text-xs text-[#64748b] font-medium uppercase tracking-wider">Modificado</th>
@@ -601,14 +704,19 @@ function FileBrowser({ initialPath, onBack, clipboard, setClipboard }) {
               </tr>
             </thead>
             <tbody className="divide-y divide-[#2a2d3e]">
-              {entries.map(entry => (
+              {entries.map((entry, index) => (
                 <tr key={entry.path}
-                  className="hover:bg-[#2a2d3e]/30 transition-colors cursor-pointer"
+                  className={`transition-colors cursor-pointer select-none ${selected.has(entry.path) ? 'bg-indigo-500/15 hover:bg-indigo-500/20' : 'hover:bg-[#2a2d3e]/30'}`}
+                  onClick={e => clickEntry(e, entry, index)}
                   onDoubleClick={() => {
                     if (entry.type === 'dir') browse(entry.path)
                     else if (isText(entry.name)) setEditorTarget(entry)
                   }}
                   onContextMenu={e => handleContextMenu(e, entry)}>
+                  <td className="w-8 pl-4 py-3" onClick={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()}>
+                    <input type="checkbox" aria-label={`Selecionar ${entry.name}`} className="accent-indigo-500 cursor-pointer"
+                      checked={selected.has(entry.path)} onChange={() => toggleEntry(entry)} />
+                  </td>
                   <td className="px-5 py-3">
                     <div className="flex items-center gap-2.5">
                       {entry.type === 'dir'
@@ -630,10 +738,10 @@ function FileBrowser({ initialPath, onBack, clipboard, setClipboard }) {
                         </button>
                       )}
                       {entry.type === 'file' && (
-                        <a href={api.files.downloadUrl(entry.path)} target="_blank" rel="noreferrer"
+                        <button onClick={() => api.files.download(entry.path).catch(e => showError(e.message))}
                           className="p-1.5 rounded-lg text-[#64748b] hover:text-indigo-400 hover:bg-indigo-500/10" title="Download">
                           <Download size={13} />
-                        </a>
+                        </button>
                       )}
                       <button onClick={() => setRenameTarget(entry)}
                         className="p-1.5 rounded-lg text-[#64748b] hover:text-yellow-400 hover:bg-yellow-500/10" title="Renomear">
@@ -648,7 +756,7 @@ function FileBrowser({ initialPath, onBack, clipboard, setClipboard }) {
                 </tr>
               ))}
               {entries.length === 0 && (
-                <tr><td colSpan={4} className="px-5 py-12 text-center text-[#64748b]">Pasta vazia</td></tr>
+                <tr><td colSpan={5} className="px-5 py-12 text-center text-[#64748b]">Pasta vazia</td></tr>
               )}
             </tbody>
           </table>
@@ -659,14 +767,21 @@ function FileBrowser({ initialPath, onBack, clipboard, setClipboard }) {
             <p className="text-center text-[#64748b] py-12">Pasta vazia</p>
           ) : (
             <div className="grid grid-cols-4 sm:grid-cols-6 xl:grid-cols-8 gap-3">
-              {entries.map(entry => (
+              {entries.map((entry, index) => (
                 <div key={entry.path}
-                  className="group flex flex-col items-center gap-1.5 p-2 rounded-xl hover:bg-[#2a2d3e]/60 cursor-pointer transition-colors select-none"
+                  className={`group relative flex flex-col items-center gap-1.5 p-2 rounded-xl cursor-pointer transition-colors select-none ${
+                    selected.has(entry.path) ? 'bg-indigo-500/20 ring-1 ring-indigo-500/50' : 'hover:bg-[#2a2d3e]/60'}`}
+                  onClick={e => clickEntry(e, entry, index)}
                   onDoubleClick={() => {
                     if (entry.type === 'dir') browse(entry.path)
                     else if (isText(entry.name)) setEditorTarget(entry)
                   }}
                   onContextMenu={e => handleContextMenu(e, entry)}>
+                  <input type="checkbox" aria-label={`Selecionar ${entry.name}`}
+                    className={`absolute top-1.5 left-1.5 accent-indigo-500 cursor-pointer ${selected.has(entry.path) ? '' : 'opacity-0 group-hover:opacity-100'}`}
+                    checked={selected.has(entry.path)}
+                    onClick={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()}
+                    onChange={() => toggleEntry(entry)} />
                   <div className="w-12 h-12 flex items-center justify-center">
                     {entry.type === 'dir'
                       ? <Folder size={40} className="text-indigo-400" />

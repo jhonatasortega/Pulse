@@ -331,6 +331,8 @@ def update_app(app_id: str) -> dict:
         template = state["template"]
         image = template.get("docker", {}).get("image")
         run_config = _build_run_config(template, state.get("env_overrides", {}), state.get("restart_policy"))
+        if state.get("ports_override"):
+            run_config["ports"] = state["ports_override"]  # ports the user changed after installing
 
     if not image:
         raise ValueError(f"No image found for app '{app_id}'")
@@ -361,8 +363,27 @@ def update_app(app_id: str) -> dict:
     return state
 
 
-def reconfigure_app(app_id: str, new_env: dict, restart_policy: Optional[str] = None) -> dict:
-    """Update env vars / restart policy and recreate the container."""
+def _recreate_from_state(state: dict, is_custom: bool, new_env: dict, restart_policy: Optional[str],
+                         new_ports: Optional[list]) -> dict:
+    """The app's container is gone: run it again from what Pulse saved for it."""
+    if is_custom:
+        run_config = dict(state["config"])
+        run_config["environment"] = new_env
+        if restart_policy:
+            run_config["restart"] = restart_policy
+    else:
+        run_config = _build_run_config(state["template"], new_env, restart_policy)
+        if state.get("ports_override"):
+            run_config["ports"] = state["ports_override"]
+    if new_ports is not None:
+        run_config["ports"] = docker_service.normalize_port_specs(new_ports)
+    run_config["extra_networks"] = state.get("networks") or run_config.get("extra_networks") or []
+    return docker_service.run_container(run_config)
+
+
+def reconfigure_app(app_id: str, new_env: dict, restart_policy: Optional[str] = None,
+                    new_ports: Optional[list] = None) -> dict:
+    """Update env vars / restart policy (and, when given, the published ports) and recreate the container."""
     state = get_installed_app(app_id)
     if not state:
         raise ValueError(f"App '{app_id}' is not installed")
@@ -372,19 +393,15 @@ def reconfigure_app(app_id: str, new_env: dict, restart_policy: Optional[str] = 
 
     try:
         if cname:
-            container = docker_service.recreate_container(cname, new_env, restart_policy)
+            container = docker_service.recreate_container(cname, new_env, restart_policy, None, new_ports)
         else:
             raise ValueError("Container missing, recreating from template")
+    except ValueError:
+        if new_ports is not None and cname:
+            raise  # the ports typed are wrong: say so instead of recreating from the template
+        container = _recreate_from_state(state, is_custom, new_env, restart_policy, new_ports)
     except Exception:
-        if is_custom:
-            run_config = dict(state["config"])
-            run_config["environment"] = new_env
-            if restart_policy:
-                run_config["restart"] = restart_policy
-        else:
-            run_config = _build_run_config(state["template"], new_env, restart_policy)
-        run_config["extra_networks"] = state.get("networks") or run_config.get("extra_networks") or []
-        container = docker_service.run_container(run_config)
+        container = _recreate_from_state(state, is_custom, new_env, restart_policy, new_ports)
     state = get_installed_app(app_id) or state  # recreate_container may have synced it
 
     state["container_id"] = container["full_id"]
@@ -393,10 +410,15 @@ def reconfigure_app(app_id: str, new_env: dict, restart_policy: Optional[str] = 
     state["env_overrides"] = new_env
     if restart_policy:
         state["restart_policy"] = restart_policy
+    if new_ports is not None:
+        saved_ports = docker_service._json_port_bindings(docker_service.normalize_port_specs(new_ports))
+        state["ports_override"] = saved_ports
     if is_custom and isinstance(state.get("config"), dict):
         state["config"]["environment"] = new_env
         if restart_policy:
             state["config"]["restart"] = restart_policy
+        if new_ports is not None:
+            state["config"]["ports"] = saved_ports
     state.pop("error", None)
     save_app_state(app_id, state)
     return state

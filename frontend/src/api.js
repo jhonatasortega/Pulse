@@ -74,11 +74,13 @@ export const api = {
     logs: (id, tail = 100) => request(`/logs/${encodeURIComponent(id)}?tail=${tail}`),
     config: (id) => request(`/containers/${encodeURIComponent(id)}/config`),
     // volumes: [{ source, target, mode }] replaces the container's volumes; omit to keep them
-    updateConfig: (id, env, restart_policy, volumes) =>
-      request(`/containers/${encodeURIComponent(id)}/config`, {
-        method: 'PUT',
-        body: JSON.stringify(volumes === undefined ? { env, restart_policy } : { env, restart_policy, volumes }),
-      }),
+    // ports: [{ host_ip, host_port, container_port, protocol }] replaces the published ports; omit to keep them
+    updateConfig: (id, env, restart_policy, volumes, ports) => {
+      const body = { env, restart_policy }
+      if (volumes !== undefined) body.volumes = volumes
+      if (ports !== undefined) body.ports = ports
+      return request(`/containers/${encodeURIComponent(id)}/config`, { method: 'PUT', body: JSON.stringify(body) })
+    },
     // Networks take effect now and are kept when Pulse recreates the container
     networks: (id) => request(`/containers/${encodeURIComponent(id)}/networks`),
     connectNetwork: (id, network, aliases = []) =>
@@ -117,10 +119,11 @@ export const api = {
     restart: (id) => request(`/apps/installed/${encodeURIComponent(id)}/restart`, { method: 'POST' }),
     update: (id) => request(`/apps/installed/${encodeURIComponent(id)}/update`, { method: 'POST' }),
     refreshStore: () => request('/apps/store/refresh'),
-    reconfigure: (id, env, restart_policy = null) =>
+    // ports: [{ host_ip, host_port, container_port, protocol }] replaces the published ports; omit to keep them
+    reconfigure: (id, env, restart_policy = null, ports) =>
       request(`/apps/installed/${encodeURIComponent(id)}/reconfigure`, {
         method: 'PUT',
-        body: JSON.stringify({ env, restart_policy }),
+        body: JSON.stringify(ports === undefined ? { env, restart_policy } : { env, restart_policy, ports }),
       }),
     // Apps with several services (docker compose -p): compose + .env kept by Pulse
     installStack: (payload) =>
@@ -163,6 +166,7 @@ export const api = {
     startUpdate: (version) => request('/system/update', { method: 'POST', body: JSON.stringify({ version }) }),
     health: () => fetch('/api/health', { cache: 'no-store' }).then(r => (r.ok ? r.json() : Promise.reject(new Error(r.statusText)))),
     // key: compose project name or container name; empty icon_url restores the default icon
+    icons: () => request('/system/icons'),
     setIcon: (key, icon_url) =>
       request(`/system/icons/${encodeURIComponent(key)}`, { method: 'PUT', body: JSON.stringify({ icon_url }) }),
   },
@@ -210,31 +214,49 @@ export const api = {
       request('/files/move', { method: 'POST', body: JSON.stringify({ src, dest_dir }) }),
     applyHostsEntry: (hostname, ip) =>
       request('/files/hosts-entry', { method: 'POST', body: JSON.stringify({ hostname, ip }) }),
-    downloadUrl: (path) => {
-      const params = new URLSearchParams({ path })
-      const key  = auth.getKey()
-      const user = auth.getUser()
-      const pass = auth.getPass()
-      if (key)  params.set('key',  key)
-      if (user) params.set('user', user.username)
-      if (pass) params.set('pass', pass)
-      return `/api/files/download?${params.toString()}`
+    // Downloads go through a one-time link (valid for a minute), so no password sits in a URL
+    download: async (path) => {
+      const { url } = await request('/files/download-ticket', { method: 'POST', body: JSON.stringify({ path }) })
+      const a = document.createElement('a')
+      a.href = url
+      a.download = ''
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
     },
   },
 }
 
-// WebSocket helpers — inject auth as query params (headers not supported by browsers for WS)
+// WebSocket helpers. A browser can't set headers on a WebSocket, and a URL ends up in logs, so
+// the credentials travel in the Sec-WebSocket-Protocol header as "pulse.auth.<base64url json>".
 function wsUrl(path, extra = {}) {
   const protocol = location.protocol === 'https:' ? 'wss' : 'ws'
-  const params = new URLSearchParams(extra)
+  const qs = new URLSearchParams(extra).toString()
+  return `${protocol}://${location.host}/api${path}${qs ? `?${qs}` : ''}`
+}
+
+function b64url(text) {
+  const bytes = new TextEncoder().encode(text)
+  let bin = ''
+  bytes.forEach(b => { bin += String.fromCharCode(b) })
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+
+function wsProtocols() {
+  const creds = {}
   const key  = auth.getKey()
   const user = auth.getUser()
   const pass = auth.getPass()
-  if (key)  params.set('key',  key)
-  if (user) params.set('user', user.username)
-  if (pass) params.set('pass', pass)
-  const qs = params.toString() ? `?${params.toString()}` : ''
-  return `${protocol}://${location.host}/api${path}${qs}`
+  if (key)  creds.key = key
+  if (user) creds.user = user.username
+  if (pass) creds.pass = pass
+  const list = ['pulse']
+  if (Object.keys(creds).length) list.push(`pulse.auth.${b64url(JSON.stringify(creds))}`)
+  return list
+}
+
+function openSocket(path, extra) {
+  return new WebSocket(wsUrl(path, extra), wsProtocols())
 }
 
 export function metricsSocket(onMessage) {
@@ -244,7 +266,7 @@ export function metricsSocket(onMessage) {
 
   function connect() {
     if (closed) return
-    ws = new WebSocket(wsUrl('/metrics/ws'))
+    ws = openSocket('/metrics/ws')
     ws.onmessage = (e) => {
       try {
         onMessage(JSON.parse(e.data))
@@ -276,7 +298,7 @@ export function metricsSocket(onMessage) {
 }
 
 export function logsSocket(containerId, onMessage, onClose) {
-  const ws = new WebSocket(wsUrl(`/logs/ws/${encodeURIComponent(containerId)}`))
+  const ws = openSocket(`/logs/ws/${encodeURIComponent(containerId)}`)
   ws.onmessage = (e) => onMessage(e.data)
   if (onClose) {
     ws.onclose = () => onClose()
@@ -287,9 +309,9 @@ export function logsSocket(containerId, onMessage, onClose) {
 
 // cwd: optional folder for the shell to start in ("Abrir terminal aqui")
 export function terminalSocket(cwd) {
-  return new WebSocket(wsUrl('/terminal/ws', cwd ? { cwd } : {}))
+  return openSocket('/terminal/ws', cwd ? { cwd } : {})
 }
 
 export function containerTerminalSocket(containerId) {
-  return new WebSocket(wsUrl(`/terminal/ws/${encodeURIComponent(containerId)}`))
+  return openSocket(`/terminal/ws/${encodeURIComponent(containerId)}`)
 }

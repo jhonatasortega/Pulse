@@ -23,6 +23,7 @@ except ImportError:
     _HAS_PTY = False
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from api.auth import ws_subprotocol
 
 router = APIRouter()
 
@@ -180,7 +181,7 @@ async def _run_pty_session(websocket: WebSocket, cmd: list, cwd: str | None = No
 
 @router.websocket("/ws")
 async def terminal_ws(websocket: WebSocket):
-    await websocket.accept()
+    await websocket.accept(subprotocol=ws_subprotocol(websocket))
     # Optional ?cwd=/some/folder opens the shell already inside that folder ("Abrir terminal aqui")
     cwd = websocket.query_params.get("cwd") or None
     if cwd:
@@ -193,7 +194,7 @@ async def terminal_ws(websocket: WebSocket):
 @router.websocket("/ws/{container_id}")
 async def container_terminal_ws(websocket: WebSocket, container_id: str):
     """Open an interactive shell inside a running container via docker exec."""
-    await websocket.accept()
+    await websocket.accept(subprotocol=ws_subprotocol(websocket))
     docker_bin = shutil.which("docker") or "/usr/bin/docker"
     cmd = [
         docker_bin, "exec", "-it", container_id, "sh", "-c",

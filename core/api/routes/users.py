@@ -61,7 +61,7 @@ def _caller_username(request: Request) -> str:
     state_user = getattr(request.state, "user", None)
     if state_user and state_user.get("username"):
         return state_user["username"]
-    return request.headers.get("x-pulse-user") or request.query_params.get("user", "")
+    return request.headers.get("x-pulse-user", "")
 
 
 @router.get("/me/preferences")

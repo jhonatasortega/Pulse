@@ -86,6 +86,8 @@ def serialize_container(c) -> dict:
         custom_icon = icon_service.get_icon(c.name, labels.get("com.docker.compose.project"))
         if custom_icon:
             labels["pulse.icon"] = custom_icon  # user's choice wins over the template's icon
+        elif labels.get("pulse.updater") == "true" or c.name == "pulse_updater":
+            labels["pulse.icon"] = "/logo-update.svg"  # Pulse's own update helper: Pulse logo + update badge
     except Exception:
         custom_icon = ""
 
@@ -280,6 +282,8 @@ def get_container_config(name_or_id: str) -> dict:
         "image": attrs.get("Config", {}).get("Image", ""),
         "env": env,
         "ports": ports,
+        "port_list": ports_from_attrs(attrs),
+        "network_mode": attrs.get("HostConfig", {}).get("NetworkMode", ""),
         "restart_policy": restart_name,
         "binds": binds,
         "volumes": volumes_from_attrs(attrs),
@@ -406,17 +410,122 @@ def disconnect_network(name_or_id: str, network: str) -> dict:
     return get_container_networks(c.id)
 
 
+def ports_from_attrs(attrs: dict) -> list:
+    """Every published port of a container: [{host_ip, host_port, container_port, protocol}]."""
+    out = []
+    for key, bindings in ((attrs.get("HostConfig") or {}).get("PortBindings") or {}).items():
+        cport, _, proto = key.partition("/")
+        for b in bindings or []:
+            hp = (b or {}).get("HostPort", "")
+            if not hp:
+                continue
+            ip = (b or {}).get("HostIp", "") or ""
+            out.append({"host_ip": "" if ip in ("0.0.0.0", "::") else ip, "host_port": hp,
+                        "container_port": cport, "protocol": proto or "tcp"})
+    return out
+
+
+def normalize_port_specs(specs: list, strict: bool = True) -> dict:
+    """
+    [{host_ip, host_port, container_port, protocol}] -> docker-py `ports`. strict refuses anything
+    invalid (what the user typed); non-strict skips it (what Docker already has).
+    """
+    if not strict:
+        out = {}
+        for spec in specs or []:
+            try:
+                for k, v in normalize_port_specs([spec]).items():
+                    out.setdefault(k, []).append(v)
+            except ValueError:
+                continue
+        return {k: (v[0] if len(v) == 1 else v) for k, v in out.items()}
+    import ipaddress
+    ports: dict = {}
+    seen = set()
+    for s in specs or []:
+        s = s or {}
+        proto = str(s.get("protocol") or "tcp").lower().strip()
+        if proto not in ("tcp", "udp", "sctp"):
+            raise ValueError(f"Protocolo inválido: {proto}")
+        try:
+            cport = int(str(s.get("container_port", "")).strip())
+            hport = int(str(s.get("host_port", "")).strip())
+        except ValueError:
+            raise ValueError("As portas precisam ser números (ex.: 8080 e 80)")
+        if not (1 <= cport <= 65535 and 1 <= hport <= 65535):
+            raise ValueError("As portas vão de 1 a 65535")
+        ip = str(s.get("host_ip") or "").strip()
+        if ip:
+            try:
+                ipaddress.ip_address(ip)
+            except ValueError:
+                raise ValueError(f"IP inválido: {ip}")
+        if (ip, hport, proto) in seen:
+            raise ValueError(f"A porta {hport}/{proto} do Raspberry aparece duas vezes")
+        seen.add((ip, hport, proto))
+        binding = (ip, hport) if ip and ip != "0.0.0.0" else hport
+        ports.setdefault(f"{cport}/{proto}", []).append(binding)
+    return {k: (v[0] if len(v) == 1 else v) for k, v in ports.items()}
+
+
+def _json_port_bindings(ports: dict) -> dict:
+    """docker-py `ports` in a form that survives JSON (tuples become "ip:port" strings)."""
+    def one(b):
+        return f"{b[0]}:{b[1]}" if isinstance(b, tuple) else b
+    return {k: ([one(b) for b in v] if isinstance(v, list) else one(v)) for k, v in ports.items()}
+
+
+def ports_for_run(ports: dict) -> dict:
+    """Inverse of _json_port_bindings, and fixes [ip, port] pairs that JSON made out of tuples."""
+    def one(b):
+        if isinstance(b, str) and ":" in b:
+            ip, _, port = b.rpartition(":")
+            return (ip, int(port))
+        return b
+    out = {}
+    for k, v in (ports or {}).items():
+        if isinstance(v, list) and len(v) == 2 and isinstance(v[0], str) and not v[0].isdigit() and isinstance(v[1], int):
+            out[k] = (v[0], v[1])
+        elif isinstance(v, list):
+            out[k] = [one(b) for b in v]
+        else:
+            out[k] = one(v)
+    return out
+
+
+def _first_host_port(binding) -> str:
+    b = binding[0] if isinstance(binding, list) else binding
+    return str(b[1] if isinstance(b, tuple) else b)
+
+
+def _follow_webui_port(labels: dict, old_ports: dict, new_ports: dict) -> None:
+    """When the port behind the app's "Abrir" link moves, move the link with it."""
+    webui = str(labels.get("pulse.webui_port") or "")
+    if not webui:
+        return
+    for key, binding in old_ports.items():
+        if _first_host_port(binding) == webui:
+            if key in new_ports:
+                labels["pulse.webui_port"] = _first_host_port(new_ports[key])
+            elif new_ports:
+                labels["pulse.webui_port"] = _first_host_port(next(iter(new_ports.values())))
+            return
+
+
 def recreate_container(
     name_or_id: str,
     new_env: dict,
     new_restart: str = None,
     new_volumes: Optional[list] = None,
+    new_ports: Optional[list] = None,
 ) -> dict:
     """
     Safely recreate a container with updated env/restart while preserving network, mounts, cmd, and labels.
     new_volumes ([{source, target, mode}]) replaces the container's volumes; None keeps the current ones.
+    new_ports ([{host_ip, host_port, container_port, protocol}]) replaces its published ports; None keeps them.
     """
     volume_specs = normalize_volume_specs(new_volumes) if new_volumes is not None else None
+    port_specs = normalize_port_specs(new_ports) if new_ports is not None else None
 
     c = get_container(name_or_id)
     if _is_core_container(c):
@@ -430,19 +539,10 @@ def recreate_container(
     name = c.name
     was_running = c.status == "running"
 
-    port_bindings = host_cfg.get("PortBindings") or {}
-    ports = {}
-    for container_port, bindings in port_bindings.items():
-        if bindings:
-            b = bindings[0]
-            host_ip = b.get("HostIp", "")
-            host_port = b.get("HostPort", "")
-            if host_port:
-                try:
-                    hp = int(host_port)
-                    ports[container_port] = (host_ip, hp) if host_ip and host_ip != "0.0.0.0" else hp
-                except ValueError:
-                    pass
+    old_ports = normalize_port_specs(ports_from_attrs(attrs), strict=False)  # every binding, not just the first
+    ports = port_specs if port_specs is not None else old_ports
+    if port_specs and host_cfg.get("NetworkMode") == "host":
+        raise ValueError("Este container usa a rede host: ele já usa as portas do próprio Raspberry, não há portas para mapear")
 
     if volume_specs is None:
         # Keep every current mount as-is: bind mounts, named volumes and anonymous image volumes
@@ -455,6 +555,8 @@ def recreate_container(
         restart_policy["MaximumRetryCount"] = orig_restart.get("MaximumRetryCount", 5)
 
     labels = dict(c.labels or {})
+    if port_specs is not None:
+        _follow_webui_port(labels, old_ports, ports)
 
     run_kwargs = {
         "image": image,
@@ -566,10 +668,15 @@ def recreate_container(
                 state["status"] = serialized["status"]
                 state["env_overrides"] = new_env
                 state["networks"] = list(networks_from_attrs(container.attrs).keys())
+                if port_specs is not None:
+                    state["ports_override"] = _json_port_bindings(ports)
                 if "config" in state and isinstance(state["config"], dict):
                     state["config"]["environment"] = new_env
                     state["config"]["restart"] = restart_name
                     state["config"]["volumes"] = volume_specs
+                    if port_specs is not None:
+                        state["config"]["ports"] = _json_port_bindings(ports)
+                        state["config"]["webui_port"] = labels.get("pulse.webui_port", state["config"].get("webui_port"))
                 app_service.save_app_state(app_id, state)
         except Exception as sync_err:
             print(f"[DockerService] App state sync warning: {sync_err}")
@@ -608,7 +715,7 @@ def run_container(config: dict) -> dict:
     }
 
     if config.get("ports") and config.get("network") != "host":
-        run_kwargs["ports"] = config["ports"]
+        run_kwargs["ports"] = ports_for_run(config["ports"])
 
     if config.get("volumes"):
         run_kwargs["volumes"] = config["volumes"]

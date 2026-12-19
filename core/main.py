@@ -1,5 +1,7 @@
 import asyncio
+import logging
 import os
+import re
 from pathlib import Path
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Depends, HTTPException
@@ -16,12 +18,18 @@ class SPAStaticFiles(StaticFiles):
     """Serve index.html for client-side SPA routes that aren't real static files or API paths."""
     async def get_response(self, path: str, scope: Scope):
         try:
-            return await super().get_response(path, scope)
+            response = await super().get_response(path, scope)
         except StarletteHTTPException as exc:
             norm = path.lstrip("/")
             if exc.status_code == 404 and not norm.startswith("api/") and norm != "api" and not norm.startswith("assets/"):
-                return FileResponse(Path(self.directory) / "index.html")
-            raise
+                response = FileResponse(Path(self.directory) / "index.html")
+            else:
+                raise
+        # index.html must be checked again on every load, or a browser can keep the old
+        # interface after an update (the assets it points to have new names each build)
+        if (response.media_type or "").startswith("text/html"):
+            response.headers["Cache-Control"] = "no-cache"
+        return response
 
 
 from api.routes import containers, apps, metrics, logs, system, groups, storage, files, terminal, users, stores, dns
@@ -86,6 +94,22 @@ def _prewarm_store():
         fetch_store_apps()
     except Exception as e:
         print(f"[Startup] Store pre-warm failed: {e}")
+
+
+class _RedactSecretsFilter(logging.Filter):
+    """Keep passwords, keys and tickets out of uvicorn's log lines (URLs with a query string)."""
+    _SECRET = re.compile(r"([?&](?:pass|password|key|token|ticket|user)=)[^&\s\"']*", re.IGNORECASE)
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple) and record.args:
+            record.args = tuple(self._SECRET.sub(r"\1***", a) if isinstance(a, str) else a for a in record.args)
+        if isinstance(record.msg, str):
+            record.msg = self._SECRET.sub(r"\1***", record.msg)
+        return True
+
+
+for _name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
+    logging.getLogger(_name).addFilter(_RedactSecretsFilter())
 
 
 app = FastAPI(

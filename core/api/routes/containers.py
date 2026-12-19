@@ -18,10 +18,18 @@ class NetworkRequest(BaseModel):
     aliases: List[str] = []
 
 
+class PortSpec(BaseModel):
+    host_ip: str = ""
+    host_port: str
+    container_port: str
+    protocol: str = "tcp"
+
+
 class RecreateRequest(BaseModel):
     env: dict
     restart_policy: Optional[str] = None
     volumes: Optional[List[VolumeSpec]] = None  # None keeps the current volumes
+    ports: Optional[List[PortSpec]] = None      # None keeps the current ports
 
 
 @router.get("/")
@@ -101,7 +109,8 @@ def get_container_config(name_or_id: str):
 def update_container_config(name_or_id: str, req: RecreateRequest):
     try:
         volumes = [v.model_dump() for v in req.volumes] if req.volumes is not None else None
-        return docker_service.recreate_container(name_or_id, req.env, req.restart_policy, volumes)
+        ports = [p.model_dump() for p in req.ports] if req.ports is not None else None
+        return docker_service.recreate_container(name_or_id, req.env, req.restart_policy, volumes, ports)
     except docker.errors.NotFound as e:
         raise HTTPException(404, str(e))
     except ValueError as e:
