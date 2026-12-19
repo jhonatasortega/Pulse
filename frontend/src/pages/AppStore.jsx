@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api } from '../api'
 import { memCache, bust } from '../cache'
@@ -48,6 +48,7 @@ function AppIcon({ template, size = 'lg' }) {
   if (template.icon_url && !imgErr) {
     return (
       <img src={template.icon_url} alt={template.name} onError={() => setImgErr(true)}
+        loading="lazy" decoding="async"
         className={`${s} rounded-2xl object-cover bg-[#2a2d3e]`} />
     )
   }
@@ -358,7 +359,7 @@ function ListField({ label, items, onChange, fields, placeholders }) {
 function parseCompose(text) {
   const result = {
     image: '', tag: 'latest', name: '', hostname: '',
-    ports: [], volumes: [], env: [], network: 'bridge', restart: 'unless-stopped',
+    ports: [], volumes: [], env: [], network: 'bridge', networks: [], restart: 'unless-stopped',
     healthcheck: { test: [], interval: '30s', timeout: '10s', retries: 3, start_period: '0s' },
   }
   if (!text) return result
@@ -366,6 +367,7 @@ function parseCompose(text) {
   const lines = text.split('\n')
   let currentSection = null
   let sectionIndent = -1
+  let netItemIndent = -1
   let seenFirstImage = false
   let serviceIndent = -1
 
@@ -417,6 +419,18 @@ function parseCompose(text) {
         currentSection = 'environment'; sectionIndent = indent
       } else if (trimmed === 'healthcheck:') {
         currentSection = 'healthcheck'; sectionIndent = indent
+      } else if (trimmed === 'networks:' && indent > 0) {
+        currentSection = 'networks'; sectionIndent = indent; netItemIndent = -1
+      }
+      continue
+    }
+
+    if (currentSection === 'networks') {
+      // List form "- pulse_default" or map form "pulse_default:" (aliases etc. below it are skipped)
+      if (netItemIndent < 0) netItemIndent = indent
+      if (indent === netItemIndent) {
+        const nm = trimmed.replace(/^-\s*/, '').replace(/:.*$/, '').replace(/["']/g, '').trim()
+        if (nm && !result.networks.includes(nm)) result.networks.push(nm)
       }
       continue
     }
@@ -487,18 +501,34 @@ function ManualInstallModal({ onClose, onDone }) {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [iconErr, setIconErr] = useState(false)
+  const [dockerNetworks, setDockerNetworks] = useState([])
+  const [extraNetworks, setExtraNetworks] = useState([])
+
+  useEffect(() => {
+    api.system.networks()
+      .then(list => setDockerNetworks(list.filter(n => !['bridge', 'host', 'none'].includes(n.name))))
+      .catch(() => {})
+  }, [])
 
   function setF(k, v) { setForm(f => ({ ...f, [k]: v })) }
 
+  function toggleExtra(name) {
+    setExtraNetworks(list => list.includes(name) ? list.filter(n => n !== name) : [...list, name])
+  }
+  const isolatedNetwork = form.network === 'host' || form.network === 'none'
+
   function applyCompose() {
     const parsed = parseCompose(composeText)
+    // Service "networks:" list: first one is the main network, the rest join as extras
+    const composeNets = parsed.network === 'bridge' ? parsed.networks : []
+    if (composeNets.length) setExtraNetworks(composeNets.slice(1))
     setForm(f => ({
       ...f,
       image:      parsed.image    || f.image,
       tag:        parsed.tag      || f.tag,
       name:       parsed.name     || f.name,
       hostname:   parsed.hostname || f.hostname,
-      network:    parsed.network  || f.network,
+      network:    composeNets[0] || parsed.network || f.network,
       restart:    parsed.restart  || f.restart,
       webui_port: f.webui_port || parsed.ports[0]?.host || '',
     }))
@@ -528,6 +558,7 @@ function ManualInstallModal({ onClose, onDone }) {
       const hcTest = parseHealthcheckInput(healthcheck.test)
       await api.apps.customInstall({
         ...form,
+        extra_networks: isolatedNetwork ? [] : extraNetworks.filter(n => n !== form.network),
         ports: ports.map(p => ({ host: p.host, container: p.container, protocol: p.protocol || 'tcp' })),
         volumes: volumes.map(v => ({ host: v.host, container: v.container, mode: v.mode || 'rw' })),
         env: env.map(ev => ({ key: ev.key, value: ev.value })),
@@ -634,6 +665,10 @@ function ManualInstallModal({ onClose, onDone }) {
                 <option value="bridge">bridge</option>
                 <option value="host">host</option>
                 <option value="none">none</option>
+                {dockerNetworks.map(n => <option key={n.name} value={n.name}>{n.name}</option>)}
+                {form.network && !['bridge', 'host', 'none'].includes(form.network) && !dockerNetworks.some(n => n.name === form.network) && (
+                  <option value={form.network}>{form.network} (não existe ainda)</option>
+                )}
               </select>
             </div>
             <div className="flex-1">
@@ -647,6 +682,24 @@ function ManualInstallModal({ onClose, onDone }) {
               </select>
             </div>
           </div>
+
+          {!isolatedNetwork && dockerNetworks.some(n => n.name !== form.network) && (
+            <div>
+              <label className="text-xs text-[#64748b] block mb-1">Redes extras</label>
+              <div className="flex flex-wrap gap-1.5">
+                {dockerNetworks.filter(n => n.name !== form.network).map(n => {
+                  const on = extraNetworks.includes(n.name)
+                  return (
+                    <button key={n.name} type="button" onClick={() => toggleExtra(n.name)}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-mono border transition-colors ${on ? 'bg-[#6366f1]/20 border-[#6366f1] text-white' : 'bg-[#0f1117] border-[#2a2d3e] text-[#94a3b8] hover:text-white'}`}>
+                      {on ? '✓ ' : ''}{n.name}
+                    </button>
+                  )
+                })}
+              </div>
+              <p className="text-[11px] text-[#475569] mt-1">Para o app achar outros containers pelo nome (ex.: pulse_default). Depois dá para mudar na tela do container.</p>
+            </div>
+          )}
 
           <ListField label="Ports" items={ports} onChange={setPorts}
             fields={['host', 'container', 'protocol']}
@@ -915,14 +968,46 @@ function AppCard({ template, installed, onInstall, onUninstall, onStart, onStop,
 
 // ─── page ─────────────────────────────────────────────────────────────────────
 const CACHE_TTL = 5 * 60 * 1000
+const PAGE_SIZE = 48
+// Last store list kept in the browser: shown at once on open, then refreshed in the background
+const LS_TEMPLATES_KEY = 'pulse_store_templates_v1'
+
+function readSavedTemplates() {
+  try {
+    const raw = localStorage.getItem(LS_TEMPLATES_KEY)
+    if (!raw) return null
+    const saved = JSON.parse(raw)
+    return Array.isArray(saved?.data) ? saved.data : null
+  } catch { return null }
+}
+
+function saveTemplates(data) {
+  try {
+    localStorage.setItem(LS_TEMPLATES_KEY, JSON.stringify({ t: Date.now(), data }))
+  } catch {
+    // Quota exceeded or private mode: just skip the browser copy
+    try { localStorage.removeItem(LS_TEMPLATES_KEY) } catch {}
+  }
+}
+
+function useDebounced(value, ms) {
+  const [v, setV] = useState(value)
+  useEffect(() => {
+    const t = setTimeout(() => setV(value), ms)
+    return () => clearTimeout(t)
+  }, [value, ms])
+  return v
+}
 
 export default function AppStore() {
-  const [templates, setTemplates]                 = useState([])
+  const [templates, setTemplates]                 = useState(() => readSavedTemplates() || [])
   const [installed, setInstalled]                 = useState({})
   const [stores, setStores]                       = useState([])
   const [busy, setBusy]                           = useState({})
-  const [loading, setLoading]                     = useState(true)
-  const [filter, setFilter]                       = useState('')
+  const [loading, setLoading]                     = useState(() => !readSavedTemplates())
+  const [query, setQuery]                         = useState('')
+  const filter                                    = useDebounced(query, 200)
+  const [visibleCount, setVisibleCount]           = useState(PAGE_SIZE)
   const [storeTab, setStoreTab]                   = useState('all')
   const [installModal, setInstallModal]           = useState(null)
   const [configModal, setConfigModal]             = useState(null)
@@ -942,6 +1027,7 @@ export default function AppStore() {
         memCache('store_installed', 5000, api.apps.installed),
       ])
       setTemplates(tmpl)
+      saveTemplates(tmpl)
       const map = {}
       inst.forEach(a => { map[a.id] = a })
       setInstalled(map)
@@ -950,7 +1036,8 @@ export default function AppStore() {
   }
 
   useEffect(() => {
-    load()
+    // With a saved list on screen, refresh quietly instead of showing the spinner
+    load(false, templates.length > 0)
     loadStores()
     const onAppsChanged = () => load(true, true)
     window.addEventListener('pulse-apps-changed', onAppsChanged)
@@ -989,14 +1076,20 @@ export default function AppStore() {
     act(id, () => api.apps.uninstall(id, removeData))
   }
 
+  const [refreshingAll, setRefreshingAll] = useState(false)
   async function handleRefreshAll() {
-    setLoading(true)
+    if (refreshingAll) return
+    // Keep the current list on screen; reload it only after the stores finished refreshing
+    setRefreshingAll(true)
+    if (templates.length === 0) setLoading(true)
     try {
       await api.stores.refreshAll()
-      await load(true)
+      await load(true, templates.length > 0)
     } catch (e) {
       console.error(e)
       setLoading(false)
+    } finally {
+      setRefreshingAll(false)
     }
   }
 
@@ -1008,36 +1101,40 @@ export default function AppStore() {
   const storeTabs = stores.filter(s => s.enabled).map(s => ({ id: s.id, label: s.name }))
   const allTabs = [...fixedTabs, ...storeTabs]
 
-  // Merge custom / orphan installed apps so they appear in "Instalados"
-  const templateIds = new Set(templates.map(t => t.id))
-  const syntheticInstalledTemplates = Object.values(installed)
-    .filter(a => !templateIds.has(a.id))
-    .map(a => a.template || {
-      id: a.id,
-      name: a.name || a.id,
-      description: a.config?.image ? `Container customizado (${a.config.image})` : 'App instalado manualmente',
-      version: a.version || 'latest',
-      category: 'custom',
-      source: 'custom',
-      store_name: 'Custom',
-      icon_url: a.icon_url || '',
-      is_custom: true,
+  const filtered = useMemo(() => {
+    // Merge custom / orphan installed apps so they appear in "Instalados"
+    let catalog = templates
+    if (storeTab === 'installed') {
+      const templateIds = new Set(templates.map(t => t.id))
+      const synthetic = Object.values(installed)
+        .filter(a => !templateIds.has(a.id))
+        .map(a => a.template || {
+          id: a.id,
+          name: a.name || a.id,
+          description: a.config?.image ? `Container customizado (${a.config.image})` : 'App instalado manualmente',
+          version: a.version || 'latest',
+          category: 'custom',
+          source: 'custom',
+          store_name: 'Custom',
+          icon_url: a.icon_url || '',
+          is_custom: true,
+        })
+      catalog = [...templates, ...synthetic]
+    }
+    const q = filter.trim().toLowerCase()
+    return catalog.filter(t => {
+      const match = !q || (t.name || '').toLowerCase().includes(q) || (t.description || '').toLowerCase().includes(q)
+      if (!match) return false
+      if (storeTab === 'installed') return Boolean(installed[t.id])
+      if (storeTab === 'local')     return !t.source
+      if (storeTab === 'all')       return true
+      return t.source === storeTab || t.category === storeTab
     })
+  }, [templates, installed, storeTab, filter])
 
-  const catalog = storeTab === 'installed'
-    ? [...templates, ...syntheticInstalledTemplates]
-    : templates
-
-  const filtered = catalog.filter(t => {
-    const q = filter.toLowerCase()
-    const name = (t.name || '').toLowerCase()
-    const desc = (t.description || '').toLowerCase()
-    const match = name.includes(q) || desc.includes(q)
-    if (storeTab === 'installed') return match && Boolean(installed[t.id])
-    if (storeTab === 'local')     return match && !t.source
-    if (storeTab === 'all')       return match
-    return match && (t.source === storeTab || t.category === storeTab)
-  })
+  // Draw the grid in pages: hundreds of cards at once make phones and the Pi's browser crawl
+  useEffect(() => { setVisibleCount(PAGE_SIZE) }, [storeTab, filter])
+  const visible = filtered.slice(0, visibleCount)
 
   return (
     <div className="h-full overflow-y-auto p-6 space-y-5">
@@ -1057,16 +1154,16 @@ export default function AppStore() {
             className="flex items-center gap-2 px-3 py-2 bg-[#6366f1] text-white rounded-lg hover:bg-[#4f46e5] text-xs transition-colors">
             <PlusCircle size={13} />Instalar Manualmente
           </button>
-          <button onClick={handleRefreshAll}
-            className="flex items-center gap-2 px-3 py-2 bg-[#2a2d3e] text-[#94a3b8] rounded-lg hover:text-white text-xs transition-colors">
-            <RefreshCw size={13} />Atualizar
+          <button onClick={handleRefreshAll} disabled={refreshingAll}
+            className="flex items-center gap-2 px-3 py-2 bg-[#2a2d3e] text-[#94a3b8] rounded-lg hover:text-white text-xs transition-colors disabled:opacity-60">
+            <RefreshCw size={13} className={refreshingAll ? 'animate-spin' : ''} />{refreshingAll ? 'Atualizando...' : 'Atualizar'}
           </button>
         </div>
       </div>
 
       <div className="relative">
         <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[#64748b]" />
-        <input type="text" placeholder="Buscar apps..." value={filter} onChange={e => setFilter(e.target.value)}
+        <input type="text" placeholder="Buscar apps..." value={query} onChange={e => setQuery(e.target.value)}
           className="w-full bg-[#1a1d27] border border-[#2a2d3e] rounded-lg pl-9 pr-4 py-2.5 text-sm text-white placeholder-[#64748b] focus:outline-none focus:border-[#6366f1]" />
       </div>
 
@@ -1086,7 +1183,7 @@ export default function AppStore() {
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-          {filtered.map(t => (
+          {visible.map(t => (
             <AppCard key={t.id} template={t} installed={installed[t.id]}
               onInstall={setInstallModal}
               onUninstall={handleUninstall}
@@ -1101,6 +1198,14 @@ export default function AppStore() {
             <div className="col-span-full text-center text-[#64748b] py-12">
               <Package size={32} className="mx-auto mb-3 opacity-30" />
               Nenhum app encontrado
+            </div>
+          )}
+          {filtered.length > visible.length && (
+            <div className="col-span-full flex justify-center pt-2">
+              <button onClick={() => setVisibleCount(c => c + PAGE_SIZE)}
+                className="px-4 py-2 bg-[#2a2d3e] text-[#94a3b8] rounded-lg hover:text-white text-xs transition-colors">
+                Carregar mais ({filtered.length - visible.length} restantes)
+              </button>
             </div>
           )}
         </div>

@@ -349,8 +349,10 @@ def update_app(app_id: str) -> dict:
             docker_service.remove_container(cname, force=True)
         except Exception:
             pass
+        run_config["extra_networks"] = state.get("networks") or run_config.get("extra_networks") or []
         container = docker_service.run_container(run_config)
 
+    state = get_installed_app(app_id) or state  # recreate_container may have synced it
     state["container_id"] = container["full_id"]
     state["container_name"] = container["name"]
     state["status"] = container["status"]
@@ -381,7 +383,9 @@ def reconfigure_app(app_id: str, new_env: dict, restart_policy: Optional[str] = 
                 run_config["restart"] = restart_policy
         else:
             run_config = _build_run_config(state["template"], new_env, restart_policy)
+        run_config["extra_networks"] = state.get("networks") or run_config.get("extra_networks") or []
         container = docker_service.run_container(run_config)
+    state = get_installed_app(app_id) or state  # recreate_container may have synced it
 
     state["container_id"] = container["full_id"]
     state["container_name"] = container["name"]

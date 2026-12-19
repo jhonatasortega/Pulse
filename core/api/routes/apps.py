@@ -1,4 +1,7 @@
-from fastapi import APIRouter, HTTPException, BackgroundTasks
+import hashlib
+import json
+from fastapi import APIRouter, HTTPException, BackgroundTasks, Request
+from fastapi.responses import Response
 from pydantic import BaseModel
 import re
 from typing import Optional, List
@@ -47,6 +50,7 @@ class CustomInstallRequest(BaseModel):
     name: str
     icon_url: str = ""
     network: str = "bridge"
+    extra_networks: List[str] = []  # more Docker networks to join (e.g. pulse_default)
     ports: List[PortMapping] = []
     volumes: List[VolumeMapping] = []
     env: List[EnvVar] = []
@@ -76,10 +80,19 @@ def _enrich_app_status(app: dict) -> dict:
 
 
 @router.get("/templates")
-def list_templates():
+def list_templates(request: Request):
+    """
+    All apps of all enabled stores. Answers from the store cache (never waits for a download once
+    a store was loaded once) and sends an ETag, so an unchanged list comes back as a tiny 304.
+    """
     local = app_service.list_templates()
     remote = store_service.fetch_store_apps()
-    return local + remote
+    body = json.dumps(local + remote, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    etag = '"' + hashlib.sha1(body).hexdigest() + '"'
+    headers = {"ETag": etag, "Cache-Control": "no-cache"}
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers=headers)
+    return Response(content=body, media_type="application/json", headers=headers)
 
 
 @router.get("/store/refresh")
@@ -319,6 +332,16 @@ def custom_install(req: CustomInstallRequest, background_tasks: BackgroundTasks)
     if req.network and req.network != "bridge":
         config["network"] = req.network
 
+    extra_networks = []
+    for n in req.extra_networks or []:
+        n = (n or "").strip()
+        if n and n not in ("host", "none", req.network or "bridge") and n not in extra_networks:
+            extra_networks.append(n)
+    if extra_networks:
+        if req.network in ("host", "none"):
+            raise HTTPException(400, "Redes extras não funcionam com rede host/none")
+        config["extra_networks"] = extra_networks
+
     try:
         state = {
             "id": app_id,
@@ -330,6 +353,7 @@ def custom_install(req: CustomInstallRequest, background_tasks: BackgroundTasks)
             "is_custom": not bool(req.app_id),
             "config": config,
             "env_overrides": environment,
+            "networks": ([req.network] if req.network not in ("host", "none") else []) + extra_networks,
         }
         if req.app_id:
             tmpl = app_service.resolve_template(req.app_id)

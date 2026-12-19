@@ -1,0 +1,76 @@
+# CI do Pulse: confere em todo PR para a main (e em cada push na main) que o backend
+# importa, o frontend compila e a imagem Docker monta para arm64 (Raspberry Pi) e amd64.
+# Não publica imagem, não faz deploy e não usa secrets.
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend (Python)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: core/requirements.txt
+      - name: Instalar dependências
+        run: pip install -r core/requirements.txt
+      - name: Compilar todos os arquivos
+        run: python -m compileall -q core
+      - name: Importar o app FastAPI
+        working-directory: core
+        env:
+          PULSE_DATA_DIR: ${{ runner.temp }}/pulse-data
+        run: python -c "import main; print('ok:', main.app.title, main.app.version)"
+
+  frontend:
+    name: Frontend (build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Instalar dependências
+        working-directory: frontend
+        run: npm ci --no-audit --no-fund
+      - name: Build
+        working-directory: frontend
+        run: npm run build
+
+  docker:
+    name: Imagem Docker (arm64 + amd64)
+    runs-on: ubuntu-latest
+    needs: [backend, frontend]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: Build sem publicar
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Conferir o plugin docker compose na imagem (amd64)
+        run: |
+          docker buildx build --load --platform linux/amd64 -t pulse-ci:test --cache-from type=gha .
+          docker run --rm --entrypoint docker pulse-ci:test compose version

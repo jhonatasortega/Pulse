@@ -79,6 +79,15 @@ export const api = {
         method: 'PUT',
         body: JSON.stringify(volumes === undefined ? { env, restart_policy } : { env, restart_policy, volumes }),
       }),
+    // Networks take effect now and are kept when Pulse recreates the container
+    networks: (id) => request(`/containers/${encodeURIComponent(id)}/networks`),
+    connectNetwork: (id, network, aliases = []) =>
+      request(`/containers/${encodeURIComponent(id)}/networks`, {
+        method: 'POST',
+        body: JSON.stringify({ network, aliases }),
+      }),
+    disconnectNetwork: (id, network) =>
+      request(`/containers/${encodeURIComponent(id)}/networks/${encodeURIComponent(network)}`, { method: 'DELETE' }),
   },
 
   // Stores
@@ -144,6 +153,9 @@ export const api = {
     updateStatus: () => request('/system/update', { skipAuthReload: true }),
     startUpdate: (version) => request('/system/update', { method: 'POST', body: JSON.stringify({ version }) }),
     health: () => fetch('/api/health', { cache: 'no-store' }).then(r => (r.ok ? r.json() : Promise.reject(new Error(r.statusText)))),
+    // key: compose project name or container name; empty icon_url restores the default icon
+    setIcon: (key, icon_url) =>
+      request(`/system/icons/${encodeURIComponent(key)}`, { method: 'PUT', body: JSON.stringify({ icon_url }) }),
   },
 
   // Groups
@@ -203,9 +215,9 @@ export const api = {
 }
 
 // WebSocket helpers — inject auth as query params (headers not supported by browsers for WS)
-function wsUrl(path) {
+function wsUrl(path, extra = {}) {
   const protocol = location.protocol === 'https:' ? 'wss' : 'ws'
-  const params = new URLSearchParams()
+  const params = new URLSearchParams(extra)
   const key  = auth.getKey()
   const user = auth.getUser()
   const pass = auth.getPass()
@@ -264,8 +276,9 @@ export function logsSocket(containerId, onMessage, onClose) {
   return ws
 }
 
-export function terminalSocket() {
-  return new WebSocket(wsUrl('/terminal/ws'))
+// cwd: optional folder for the shell to start in ("Abrir terminal aqui")
+export function terminalSocket(cwd) {
+  return new WebSocket(wsUrl('/terminal/ws', cwd ? { cwd } : {}))
 }
 
 export function containerTerminalSocket(containerId) {

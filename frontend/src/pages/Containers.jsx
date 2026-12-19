@@ -9,7 +9,7 @@ import '@xterm/xterm/css/xterm.css'
 import {
   Play, Square, RotateCw, Trash2, FileText, RefreshCw, X,
   ChevronDown, ChevronRight, Settings, Layers, TerminalSquare, Globe, Copy, Check, Loader2, AlertCircle,
-  Folder, FolderOpen, ArrowUp,
+  Folder, FolderOpen, ArrowUp, Network, Image as ImageIcon, Upload,
 } from 'lucide-react'
 
 // ─── DNS setup wizard ─────────────────────────────────────────────────────────
@@ -376,6 +376,193 @@ function FolderPicker({ onPick, onClose }) {
 }
 
 // ─── Config tab ────────────────────────────────────────────────────────────────
+// ─── Networks (live: docker network connect/disconnect) ───────────────────────
+function NetworksSection({ container }) {
+  const [info, setInfo]         = useState(null)
+  const [available, setAvailable] = useState([])
+  const [choice, setChoice]     = useState('')
+  const [alias, setAlias]       = useState('')
+  const [busy, setBusy]         = useState(false)
+  const [error, setError]       = useState('')
+  const canEdit = auth.isAdmin()
+
+  useEffect(() => {
+    let cancelled = false
+    setInfo(null); setError('')
+    api.containers.networks(container.id)
+      .then(d => { if (!cancelled) setInfo(d) })
+      .catch(e => { if (!cancelled) setError(e.message) })
+    if (canEdit) {
+      api.system.networks()
+        .then(list => { if (!cancelled) setAvailable(list.filter(n => n.name !== 'host' && n.name !== 'none')) })
+        .catch(() => {})
+    }
+    return () => { cancelled = true }
+  }, [container.id]) // eslint-disable-line
+
+  async function run(fn) {
+    setBusy(true); setError('')
+    try {
+      setInfo(await fn())
+      bust('dash_groups', 'store_installed')
+    } catch (e) { setError(e.message) }
+    finally { setBusy(false) }
+  }
+
+  if (!info && !error) return null
+  const current = new Set((info?.networks || []).map(n => n.name))
+  const options = available.filter(n => !current.has(n.name))
+  const editable = canEdit && info?.editable
+
+  return (
+    <div>
+      <label className="text-xs text-[#64748b] uppercase tracking-wider font-medium block mb-2">Redes</label>
+      {info && (
+        <div className="space-y-1.5">
+          {info.networks.map(n => (
+            <div key={n.name} className="flex items-center gap-2 bg-[#0f1117] border border-[#2a2d3e] rounded-lg px-3 py-1.5">
+              <Network size={13} className="text-indigo-400 flex-shrink-0" />
+              <span className="text-xs text-white font-mono flex-1 truncate">{n.name}</span>
+              {n.aliases?.length > 0 && (
+                <span className="text-[10px] text-[#64748b] truncate max-w-[40%]" title={n.aliases.join(', ')}>
+                  nome: {n.aliases.join(', ')}
+                </span>
+              )}
+              {editable && info.networks.length > 1 && (
+                <button disabled={busy} title="Sair desta rede"
+                  onClick={() => { if (confirm(`Tirar ${container.name} da rede ${n.name}?`)) run(() => api.containers.disconnectNetwork(container.id, n.name)) }}
+                  className="text-[#64748b] hover:text-red-400 disabled:opacity-40"><X size={13} /></button>
+              )}
+            </div>
+          ))}
+          {info.networks.length === 0 && (
+            <p className="text-xs text-[#475569]">Modo de rede: {info.network_mode || '—'}</p>
+          )}
+        </div>
+      )}
+      {editable && (
+        <div className="flex gap-2 mt-2">
+          <select value={choice} onChange={e => setChoice(e.target.value)} disabled={busy || options.length === 0}
+            className="flex-1 min-w-0 bg-[#0f1117] border border-[#2a2d3e] text-white text-xs rounded-lg px-2 py-2 disabled:opacity-50">
+            <option value="">{options.length ? 'Escolher rede…' : 'Já está em todas as redes'}</option>
+            {options.map(n => <option key={n.name} value={n.name}>{n.name}{n.driver ? ` (${n.driver})` : ''}</option>)}
+          </select>
+          <input value={alias} onChange={e => setAlias(e.target.value)} placeholder="nome na rede (opcional)"
+            className="w-40 bg-[#0f1117] border border-[#2a2d3e] text-white text-xs rounded-lg px-2 py-2 font-mono" />
+          <button disabled={busy || !choice}
+            onClick={() => run(async () => {
+              const r = await api.containers.connectNetwork(container.id, choice, alias.trim() ? [alias.trim()] : [])
+              setChoice(''); setAlias('')
+              return r
+            })}
+            className="px-3 py-2 text-xs bg-[#6366f1] text-white rounded-lg hover:bg-[#4f46e5] disabled:opacity-40">
+            {busy ? <Loader2 size={13} className="animate-spin" /> : 'Entrar'}
+          </button>
+        </div>
+      )}
+      {info && !info.editable && (
+        <p className="text-[11px] text-[#475569] mt-1.5">Rede host/none ou container do Pulse: não dá para trocar aqui.</p>
+      )}
+      {editable && (
+        <p className="text-[11px] text-[#475569] mt-1.5">Vale na hora, sem recriar, e continua valendo quando o Pulse recriar ou atualizar o app.</p>
+      )}
+      {error && <p className="text-xs text-red-400 mt-1.5">{error}</p>}
+    </div>
+  )
+}
+
+// ─── Icon (any app, including ones started by compose in a terminal) ──────────
+function imageFileToDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onerror = () => reject(new Error('Não consegui ler a imagem'))
+    reader.onload = () => {
+      const src = reader.result
+      if (file.type === 'image/svg+xml') {
+        if (src.length > 140 * 1024) reject(new Error('SVG grande demais (máximo ~100 KB)'))
+        else resolve(src)
+        return
+      }
+      const img = new window.Image()
+      img.onerror = () => reject(new Error('Arquivo não é uma imagem válida'))
+      img.onload = () => {
+        const max = 128
+        const scale = Math.min(1, max / Math.max(img.width, img.height))
+        const canvas = document.createElement('canvas')
+        canvas.width = Math.max(1, Math.round(img.width * scale))
+        canvas.height = Math.max(1, Math.round(img.height * scale))
+        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height)
+        resolve(canvas.toDataURL('image/png'))
+      }
+      img.src = src
+    }
+    reader.readAsDataURL(file)
+  })
+}
+
+function IconSection({ container, onChanged }) {
+  const key = container.icon_key || container.labels?.['com.docker.compose.project'] || container.name
+  const current = container.labels?.['pulse.icon'] || ''
+  const [url, setUrl]       = useState(current.startsWith('data:') ? '' : current)
+  const [preview, setPreview] = useState(current)
+  const [busy, setBusy]     = useState(false)
+  const [error, setError]   = useState('')
+  const [imgErr, setImgErr] = useState(false)
+  const [isCustom, setIsCustom] = useState(!!container.custom_icon)
+  const fileRef = useRef(null)
+
+  useEffect(() => { setImgErr(false) }, [preview])
+
+  async function save(icon) {
+    setBusy(true); setError('')
+    try {
+      await api.system.setIcon(key, icon)
+      setPreview(icon)
+      setIsCustom(!!icon)
+      bust('dash_groups', 'store_installed')
+      window.dispatchEvent(new Event('pulse-apps-changed'))
+      onChanged?.()
+    } catch (e) { setError(e.message) }
+    finally { setBusy(false) }
+  }
+
+  async function onFile(e) {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    try { await save(await imageFileToDataUrl(file)) } catch (err) { setError(err.message) }
+  }
+
+  if (!auth.isAdmin()) return null
+
+  return (
+    <div>
+      <label className="text-xs text-[#64748b] uppercase tracking-wider font-medium block mb-2">
+        Ícone {key !== container.name && <span className="normal-case tracking-normal text-[#475569]">(do app {key})</span>}
+      </label>
+      <div className="flex items-center gap-3">
+        <div className="w-12 h-12 rounded-xl bg-[#0f1117] border border-[#2a2d3e] flex items-center justify-center overflow-hidden flex-shrink-0">
+          {preview && !imgErr
+            ? <img src={preview} alt="" onError={() => setImgErr(true)} className="w-10 h-10 object-contain" />
+            : <ImageIcon size={18} className="text-[#475569]" />}
+        </div>
+        <input value={url} onChange={e => setUrl(e.target.value)} placeholder="https://…/icone.png"
+          className="flex-1 min-w-0 bg-[#0f1117] border border-[#2a2d3e] text-white text-xs rounded-lg px-3 py-2" />
+        <button disabled={busy || !url.trim()} onClick={() => save(url.trim())}
+          className="px-3 py-2 text-xs bg-[#6366f1] text-white rounded-lg hover:bg-[#4f46e5] disabled:opacity-40">Usar</button>
+        <button disabled={busy} onClick={() => fileRef.current?.click()} title="Enviar imagem"
+          className="p-2 text-xs bg-[#2a2d3e] text-[#94a3b8] rounded-lg hover:text-white disabled:opacity-40"><Upload size={13} /></button>
+        <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={onFile} />
+      </div>
+      {isCustom && (
+        <button disabled={busy} onClick={() => { setUrl(''); save('') }}
+          className="text-[11px] text-[#64748b] hover:text-white mt-1.5">Voltar ao ícone padrão</button>
+      )}
+      {error && <p className="text-xs text-red-400 mt-1.5">{error}</p>}
+    </div>
+  )
+}
+
 function ConfigTab({ container, onSaved }) {
   const [config, setConfig]     = useState(null)
   const [loadErr, setLoadErr]   = useState('')
@@ -575,6 +762,10 @@ function ConfigTab({ container, onSaved }) {
         )}
 
         {picker && <FolderPicker onPick={pickFolder} onClose={() => setPicker(null)} />}
+
+        <NetworksSection container={container} />
+
+        <IconSection container={container} />
 
         {Object.keys(config.ports).length > 0 && (
           <div>
