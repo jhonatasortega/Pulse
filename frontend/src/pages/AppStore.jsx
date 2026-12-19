@@ -7,6 +7,7 @@ import {
   Settings, ArrowUpCircle, X, Search, Plus, PlusCircle,
   Store, ToggleLeft, ToggleRight, Loader2, AlertCircle,
 } from 'lucide-react'
+import { askConfirm, confirmAction, showError } from '../components/Feedback'
 
 const categoryColors = {
   web: 'bg-blue-500/10 text-blue-400',
@@ -1002,6 +1003,7 @@ function StoreManagerModal({ onClose, onRefresh }) {
   const [loading, setLoading]     = useState(true)
   const [addOpen, setAddOpen]     = useState(false)
   const [newStore, setNewStore]   = useState({ id: '', name: '', url: '' })
+  const [addError, setAddError]   = useState('')
   const [refreshing, setRefreshing] = useState({})
 
   async function loadStores() {
@@ -1019,17 +1021,17 @@ function StoreManagerModal({ onClose, onRefresh }) {
       bust('store_templates')
       await loadStores()
       onRefresh()
-    } catch (e) { alert(e.message) }
+    } catch (e) { showError(e.message) }
   }
 
   async function remove(id) {
-    if (!confirm(`Remover loja "${id}"?`)) return
+    if (!await confirmAction({ title: `Remover a loja "${id}"?`, message: 'Os apps dela somem da lista. Apps já instalados continuam funcionando.', confirmLabel: 'Remover', danger: true })) return
     try {
       await api.stores.remove(id)
       bust('store_templates')
       await loadStores()
       onRefresh()
-    } catch (e) { alert(e.message) }
+    } catch (e) { showError(e.message) }
   }
 
   async function refreshOne(id) {
@@ -1038,13 +1040,14 @@ function StoreManagerModal({ onClose, onRefresh }) {
       await api.stores.refresh(id)
       bust('store_templates')
       onRefresh()
-    } catch (e) { alert(e.message) }
+    } catch (e) { showError(e.message) }
     finally { setRefreshing(r => ({ ...r, [id]: false })) }
   }
 
   async function addStore(e) {
     e.preventDefault()
     const id = (newStore.id || newStore.name.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '')).replace(/^-|-$/g, '') || `store-${Date.now()}`
+    setAddError('')
     try {
       await api.stores.add({ ...newStore, id })
       setNewStore({ id: '', name: '', url: '' })
@@ -1052,7 +1055,7 @@ function StoreManagerModal({ onClose, onRefresh }) {
       bust('store_templates')
       await loadStores()
       onRefresh()
-    } catch (err) { alert(err.message) }
+    } catch (err) { setAddError(err.message) }
   }
 
   const inp = "w-full bg-[#0f1117] border border-[#2a2d3e] text-white text-sm rounded-lg px-3 py-2 focus:outline-none focus:border-[#6366f1]"
@@ -1091,8 +1094,9 @@ function StoreManagerModal({ onClose, onRefresh }) {
               placeholder="Nome da loja" className={inp} />
             <input value={newStore.url} onChange={e => setNewStore(s => ({ ...s, url: e.target.value }))}
               placeholder="https://.../store.zip" className={inp} />
+            {addError && <p className="text-xs text-red-400 bg-red-500/10 border border-red-500/30 rounded-lg px-3 py-2">{addError}</p>}
             <div className="flex gap-2">
-              <button type="button" onClick={() => setAddOpen(false)}
+              <button type="button" onClick={() => { setAddOpen(false); setAddError('') }}
                 className="flex-1 py-1.5 bg-[#2a2d3e] text-[#94a3b8] rounded-lg text-xs hover:text-white">Cancelar</button>
               <button type="submit" disabled={!newStore.name.trim() || !newStore.url.trim()}
                 className="flex-1 py-1.5 bg-indigo-600 text-white rounded-lg text-xs hover:bg-indigo-500 disabled:opacity-40">Adicionar</button>
@@ -1293,19 +1297,25 @@ export default function AppStore() {
       await fn()
       notifyAppsChanged()
       await load(false, true)
-    } catch (e) { alert(e.message) }
+    } catch (e) { showError(e.message) }
     finally { setBusy(b => ({ ...b, [id]: false })) }
   }
 
-  function handleUninstall(id, displayName) {
+  async function handleUninstall(id, displayName) {
     const app = installed[id]
     if (app?.status === 'error') {
       act(id, () => api.apps.uninstall(id, false))
       return
     }
-    if (!confirm(`Remover "${displayName || id}"?`)) return
-    const removeData = confirm('Deseja também apagar a pasta de dados persistentes deste app?')
-    act(id, () => api.apps.uninstall(id, removeData))
+    const { ok, checked } = await askConfirm({
+      title: `Remover "${displayName || id}"?`,
+      message: 'Os containers do app são removidos.',
+      confirmLabel: 'Remover',
+      danger: true,
+      checkbox: { label: 'Apagar também os dados do app (não dá para desfazer)' },
+    })
+    if (!ok) return
+    act(id, () => api.apps.uninstall(id, checked))
   }
 
   const [refreshingAll, setRefreshingAll] = useState(false)
@@ -1423,7 +1433,7 @@ export default function AppStore() {
               onUninstall={handleUninstall}
               onStart={(id) => act(id, () => api.apps.start(id))}
               onStop={(id) => act(id, () => api.apps.stop(id))}
-              onUpdate={(id, name) => { if (confirm(`Atualizar "${name || id}" para a imagem mais recente?`)) act(id, () => api.apps.update(id)) }}
+              onUpdate={async (id, name) => { if (await confirmAction({ title: `Atualizar "${name || id}"?`, message: 'Baixa a imagem mais recente e recria o app. Os dados continuam.', confirmLabel: 'Atualizar' })) act(id, () => api.apps.update(id)) }}
               onConfigure={setConfigModal}
               busy={busy[t.id]}
             />
