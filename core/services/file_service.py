@@ -165,7 +165,41 @@ def write_file(path: str, content: bytes, overwrite: bool = True) -> dict:
     return {"written": str(p), "size": len(content)}
 
 
-def copy_path(src: str, dest_dir: str) -> dict:
+def _remove_existing(dest: Path) -> None:
+    """Make room for an overwrite: a folder goes with everything in it."""
+    if dest.is_dir() and not dest.is_symlink():
+        shutil.rmtree(str(dest))
+    else:
+        dest.unlink()
+
+
+def _copy_name(d: Path, name: str) -> Path:
+    """'foto.jpg' -> 'foto (cópia).jpg', then '(cópia 2)', ... — for a copy into the same folder."""
+    stem, dot, ext = name, "", ""
+    if "." in name.lstrip("."):
+        stem, ext = name.rsplit(".", 1)
+        dot = "."
+    for n in range(1, 1000):
+        label = "cópia" if n == 1 else f"cópia {n}"
+        cand = d / f"{stem} ({label}){dot}{ext}"
+        if not cand.exists() and not cand.is_symlink():
+            return cand
+    raise ValueError(f"Não achei um nome livre para a cópia de '{name}'")
+
+
+def _check_not_into_itself(s: Path, dest: Path, verb: str) -> None:
+    if s.is_dir() and not s.is_symlink():
+        try:
+            dest.resolve().relative_to(s.resolve())
+        except ValueError:
+            return
+        if verb == "replace":
+            raise ValueError(f"'{s.name}' no destino contém o próprio item; não dá para substituir")
+        raise ValueError(f"Cannot {verb} a directory into itself")
+
+
+def copy_path(src: str, dest_dir: str, overwrite: bool = False) -> dict:
+    """Copy a file or a whole folder into dest_dir. Copying into its own folder makes 'name (cópia)'."""
     s = _safe_path(src)
     d = _safe_path(dest_dir)
     if not s.exists():
@@ -174,22 +208,22 @@ def copy_path(src: str, dest_dir: str) -> dict:
         raise ValueError(f"'{dest_dir}' is not a directory")
     dest = d / s.name
     _safe_path(str(dest), follow_final_symlink=False)
-    if dest.exists():
-        raise ValueError(f"Destination '{dest.name}' already exists")
+    if dest.resolve() == s.resolve():
+        dest = _copy_name(d, s.name)
+    elif dest.exists() or dest.is_symlink():
+        if not overwrite:
+            raise FileExistsError(f"Destination '{dest.name}' already exists")
+        _check_not_into_itself(dest, s, "replace")  # never delete a folder that holds the source
+        _remove_existing(dest)
+    _check_not_into_itself(s, dest, "copy")
     if s.is_dir():
-        try:
-            dest.resolve().relative_to(s.resolve())
-            raise ValueError("Cannot copy a directory into itself")
-        except ValueError as e:
-            if "into itself" in str(e):
-                raise
         shutil.copytree(str(s), str(dest), symlinks=True)
     else:
         shutil.copy2(str(s), str(dest))
     return {"copied": str(dest)}
 
 
-def move_path(src: str, dest_dir: str) -> dict:
+def move_path(src: str, dest_dir: str, overwrite: bool = False) -> dict:
     s = _safe_path(src, follow_final_symlink=False)
     if _is_root_base(s):
         raise PermissionError(f"Cannot move root directory '{src}'")
@@ -200,14 +234,13 @@ def move_path(src: str, dest_dir: str) -> dict:
         raise ValueError(f"'{dest_dir}' is not a directory")
     dest = d / s.name
     _safe_path(str(dest), follow_final_symlink=False)
-    if dest.exists():
-        raise ValueError(f"Destination '{dest.name}' already exists")
-    if s.is_dir() and not s.is_symlink():
-        try:
-            dest.resolve().relative_to(s.resolve())
-            raise ValueError("Cannot move a directory into itself")
-        except ValueError as e:
-            if "into itself" in str(e):
-                raise
+    if dest.parent.resolve() == s.parent.resolve():
+        return {"moved": str(s)}  # already there
+    if dest.exists() or dest.is_symlink():
+        if not overwrite:
+            raise FileExistsError(f"Destination '{dest.name}' already exists")
+        _check_not_into_itself(dest, s, "replace")
+        _remove_existing(dest)
+    _check_not_into_itself(s, dest, "move")
     shutil.move(str(s), str(dest))
     return {"moved": str(dest)}

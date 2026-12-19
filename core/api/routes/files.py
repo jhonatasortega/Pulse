@@ -46,6 +46,7 @@ class WriteTextRequest(BaseModel):
 class TransferRequest(BaseModel):
     src: str
     dest_dir: str
+    overwrite: bool = False  # replace an item of the same name already in dest_dir
 
 
 class HostsEntryRequest(BaseModel):
@@ -162,9 +163,11 @@ def write_text(req: WriteTextRequest):
 @router.post("/copy")
 def copy_path(req: TransferRequest):
     try:
-        return file_service.copy_path(req.src, req.dest_dir)
+        return file_service.copy_path(req.src, req.dest_dir, overwrite=req.overwrite)
     except PermissionError as e:
         raise HTTPException(403, str(e))
+    except FileExistsError as e:
+        raise HTTPException(409, str(e))
     except (FileNotFoundError, ValueError) as e:
         raise HTTPException(400, str(e))
     except Exception as e:
@@ -174,9 +177,11 @@ def copy_path(req: TransferRequest):
 @router.post("/move")
 def move_path(req: TransferRequest):
     try:
-        return file_service.move_path(req.src, req.dest_dir)
+        return file_service.move_path(req.src, req.dest_dir, overwrite=req.overwrite)
     except PermissionError as e:
         raise HTTPException(403, str(e))
+    except FileExistsError as e:
+        raise HTTPException(409, str(e))
     except (FileNotFoundError, ValueError) as e:
         raise HTTPException(400, str(e))
     except Exception as e:

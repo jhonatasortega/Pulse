@@ -208,10 +208,11 @@ export const api = {
         body: formData,
       })
     },
-    copy: (src, dest_dir) =>
-      request('/files/copy', { method: 'POST', body: JSON.stringify({ src, dest_dir }) }),
-    move: (src, dest_dir) =>
-      request('/files/move', { method: 'POST', body: JSON.stringify({ src, dest_dir }) }),
+    // overwrite: replace an item of the same name in dest_dir (otherwise the server answers 409)
+    copy: (src, dest_dir, overwrite = false) =>
+      request('/files/copy', { method: 'POST', body: JSON.stringify({ src, dest_dir, overwrite }) }),
+    move: (src, dest_dir, overwrite = false) =>
+      request('/files/move', { method: 'POST', body: JSON.stringify({ src, dest_dir, overwrite }) }),
     applyHostsEntry: (hostname, ip) =>
       request('/files/hosts-entry', { method: 'POST', body: JSON.stringify({ hostname, ip }) }),
     // Downloads go through a one-time link (valid for a minute), so no password sits in a URL

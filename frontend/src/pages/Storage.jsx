@@ -9,7 +9,7 @@ import {
   LayoutGrid, LayoutList, X, Save, Copy, Scissors,
   FilePlus, ArrowLeft as Back, AlertTriangle, TerminalSquare, Link2, Check,
 } from 'lucide-react'
-import { confirmAction, showError as toastError } from '../components/Feedback'
+import { askConfirm, confirmAction, showError as toastError, showNotice } from '../components/Feedback'
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
 // Clipboard that also works over plain http on the local network (no navigator.clipboard there)
@@ -375,6 +375,69 @@ function ContextMenu({ x, y, entry, clipboard, onAction, onClose }) {
 }
 
 // ─── file browser ──────────────────────────────────────────────────────────────
+// Window to choose the folder that copied or moved items go to
+function DestinationPicker({ mode, startPath, count, onPick, onClose }) {
+  const [listing, setListing] = useState(null)
+  const [error, setError] = useState('')
+  const [loading, setLoading] = useState(false)
+
+  async function open(p) {
+    setLoading(true); setError('')
+    try { setListing(await api.files.browse(p)) } catch (e) { setError(e.message) }
+    finally { setLoading(false) }
+  }
+
+  useEffect(() => { open(startPath) }, [startPath]) // eslint-disable-line
+
+  const dirs = (listing?.entries || []).filter(e => e.type === 'dir')
+  const verb = mode === 'copy' ? 'Copiar' : 'Mover'
+
+  return (
+    <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm" onClick={onClose}>
+      <div role="dialog" aria-modal="true"
+        className="bg-[#13151f] border border-[#2a2d3e] rounded-2xl w-full max-w-lg shadow-2xl flex flex-col max-h-[80vh]"
+        onClick={e => e.stopPropagation()}>
+        <div className="flex items-center justify-between px-5 py-4 border-b border-[#2a2d3e] flex-shrink-0">
+          <div className="min-w-0">
+            <p className="text-sm font-semibold text-white">{verb} {count === 1 ? '1 item' : `${count} itens`} para…</p>
+            <p className="text-xs text-[#64748b] mt-0.5">Clique numa pasta para entrar; depois use “{verb} aqui”.</p>
+          </div>
+          <button onClick={onClose} className="text-[#64748b] hover:text-white"><X size={16} /></button>
+        </div>
+        <div className="px-5 pt-3 flex items-center gap-2 text-xs flex-shrink-0">
+          <button disabled={!listing?.parent || loading} onClick={() => open(listing.parent)}
+            className="p-1.5 rounded-lg bg-[#2a2d3e] text-[#94a3b8] hover:text-white disabled:opacity-40" title="Pasta de cima">
+            <ArrowLeft size={13} />
+          </button>
+          <span className="font-mono text-[#94a3b8] truncate" title={listing?.path}>{listing?.path || startPath}</span>
+        </div>
+        <div className="flex-1 overflow-y-auto px-5 py-3 min-h-[160px]">
+          {loading ? <p className="text-xs text-[#64748b]">Carregando…</p>
+            : error ? <p className="text-xs text-red-400">{error}</p>
+            : dirs.length === 0 ? <p className="text-xs text-[#475569]">Nenhuma pasta aqui dentro.</p>
+            : (
+              <div className="space-y-1">
+                {dirs.map(d => (
+                  <button key={d.path} onClick={() => open(d.path)}
+                    className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-left text-xs text-white hover:bg-[#2a2d3e]">
+                    <Folder size={14} className="text-indigo-400 flex-shrink-0" /><span className="truncate">{d.name}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+        </div>
+        <div className="px-5 py-4 border-t border-[#2a2d3e] flex justify-end gap-2 flex-shrink-0">
+          <button onClick={onClose} className="px-3 py-1.5 rounded-lg text-xs text-[#94a3b8] border border-[#2a2d3e] hover:text-white">Cancelar</button>
+          <button disabled={!listing || loading} onClick={() => onPick(listing.path)}
+            className="px-3 py-1.5 rounded-lg text-xs font-medium text-white bg-[#6366f1] hover:bg-[#4f46e5] disabled:opacity-40">
+            {verb} aqui
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 function FileBrowser({ initialPath, onBack, clipboard, setClipboard }) {
   const [dir, setDir] = useState(null)
   const [path, setPath] = useState(initialPath)
@@ -389,6 +452,7 @@ function FileBrowser({ initialPath, onBack, clipboard, setClipboard }) {
   const [editorTarget, setEditorTarget] = useState(null)
   const [selected, setSelected] = useState(() => new Set())
   const [deleting, setDeleting] = useState(false)
+  const [pickDest, setPickDest] = useState(null) // 'copy' | 'move': choosing where the selection goes
   const anchorRef = useRef(null)
   const uploadRef = useRef(null)
   const errTimerRef = useRef(null)
@@ -481,6 +545,61 @@ function FileBrowser({ initialPath, onBack, clipboard, setClipboard }) {
     setSelected(prev => (prev.size === list.length ? new Set() : new Set(list.map(x => x.path))))
   }
 
+  // The item right-clicked, or the whole selection when that item is part of it
+  function actionTargets(entry) {
+    if (entry && selected.has(entry.path) && selected.size > 1) return entries.filter(x => selected.has(x.path))
+    return entry ? [entry] : []
+  }
+
+  // Copy or move items into destDir. Asks first only when names already exist there.
+  async function transfer(op, items, destDir) {
+    if (!items.length) return false
+    const verb = op === 'copy' ? 'Copiar' : 'Mover'
+    const parentOf = p => p.replace(/\/[^/]+\/?$/, '') || '/'
+    let existing = new Set()
+    try {
+      const listing = await api.files.browse(destDir)
+      existing = new Set((listing.entries || []).map(x => x.name))
+      destDir = listing.path || destDir
+    } catch (e) { showError(e.message); return false }
+    // Same folder: a copy becomes "name (cópia)" and a move does nothing, so neither is a conflict
+    const conflicts = items.filter(x => existing.has(x.name) && parentOf(x.path) !== destDir)
+    let overwrite = false
+    if (conflicts.length) {
+      const names = conflicts.slice(0, 5).map(x => `• ${x.name}${x.type === 'dir' ? '/' : ''}`).join('\n')
+      const more = conflicts.length > 5 ? `\ne mais ${conflicts.length - 5}` : ''
+      const res = await askConfirm({
+        title: `${verb} ${items.length === 1 ? `"${items[0].name}"` : `${items.length} itens`} para ${destDir}?`,
+        message: `${conflicts.length === 1 ? 'Já existe lá um item com esse nome' : `Já existem lá ${conflicts.length} itens com os mesmos nomes`}:\n${names}${more}`,
+        confirmLabel: verb,
+        checkbox: { label: conflicts.length === 1
+          ? 'Substituir o que já existe (sem marcar, ele fica como está e não é trocado)'
+          : `Substituir os ${conflicts.length} que já existem (sem marcar, eles ficam como estão e não são trocados)` },
+      })
+      if (!res.ok) return false
+      overwrite = res.checked
+    }
+    const conflictPaths = new Set(conflicts.map(x => x.path))
+    let done = 0, skipped = 0
+    const failed = []
+    for (const item of items) {
+      const isConflict = conflictPaths.has(item.path)
+      if (isConflict && !overwrite) { skipped++; continue }
+      if (op === 'move' && parentOf(item.path) === destDir) continue  // already in that folder
+      try {
+        if (op === 'copy') await api.files.copy(item.path, destDir, isConflict)
+        else await api.files.move(item.path, destDir, isConflict)
+        done++
+      } catch (e) { failed.push(`${item.name}: ${e.message}`) }
+    }
+    const past = op === 'copy' ? 'copiado' : 'movido'
+    if (failed.length) showError(`Não consegui ${verb.toLowerCase()} ${failed.length} de ${items.length}: ${failed.slice(0, 3).join('; ')}`)
+    else if (done) showNotice(`${done} ${done === 1 ? `item ${past}` : `itens ${past}s`} para ${destDir}${skipped ? ` (${skipped} pulado${skipped === 1 ? '' : 's'})` : ''}`)
+    if (op === 'move') setSelected(new Set())
+    browse(path)
+    return !failed.length
+  }
+
   async function deleteSelected() {
     const list = (dir?.entries || []).filter(x => selected.has(x.path))
     if (!list.length || deleting) return
@@ -540,15 +659,13 @@ function FileBrowser({ initialPath, onBack, clipboard, setClipboard }) {
         if (entry.type === 'dir') browse(entry.path)
         else if (isText(entry.name)) setEditorTarget(entry)
         break
-      case 'copy': setClipboard({ entry, op: 'copy' }); break
-      case 'cut':  setClipboard({ entry, op: 'cut' });  break
+      case 'copy': setClipboard({ entries: actionTargets(entry), op: 'copy' }); break
+      case 'cut':  setClipboard({ entries: actionTargets(entry), op: 'cut' });  break
       case 'paste':
         if (!clipboard) break
-        try {
-          if (clipboard.op === 'copy') await api.files.copy(clipboard.entry.path, path)
-          else { await api.files.move(clipboard.entry.path, path); setClipboard(null) }
-          browse(path)
-        } catch (e) { showError(e.message) }
+        if (await transfer(clipboard.op === 'copy' ? 'copy' : 'move', clipboard.entries, path) && clipboard.op === 'cut') {
+          setClipboard(null)
+        }
         break
       case 'rename': setRenameTarget(entry); break
       case 'delete':
@@ -616,7 +733,7 @@ function FileBrowser({ initialPath, onBack, clipboard, setClipboard }) {
           {clipboard && (
             <span className="text-xs text-indigo-400 bg-indigo-500/10 px-2 py-0.5 rounded-full flex items-center gap-1">
               {clipboard.op === 'copy' ? <Copy size={10} /> : <Scissors size={10} />}
-              {clipboard.entry.name}
+              {clipboard.entries.length === 1 ? clipboard.entries[0].name : `${clipboard.entries.length} itens`}
               <button onClick={() => handleAction('paste')} className="ml-1 underline hover:text-white">Colar</button>
               <button onClick={() => setClipboard(null)} className="ml-1 hover:text-white"><X size={10} /></button>
             </span>
@@ -666,6 +783,14 @@ function FileBrowser({ initialPath, onBack, clipboard, setClipboard }) {
       {selected.size > 0 && (
         <div className="mb-3 flex items-center gap-3 px-3 py-2 bg-indigo-500/10 border border-indigo-500/30 rounded-xl text-xs text-indigo-200 flex-shrink-0">
           <span className="font-medium">{selected.size} {selected.size === 1 ? 'item selecionado' : 'itens selecionados'}</span>
+          <button onClick={() => setPickDest('copy')} disabled={deleting}
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#2a2d3e] text-white hover:bg-[#3a3d4e] disabled:opacity-50">
+            <Copy size={12} />Copiar para…
+          </button>
+          <button onClick={() => setPickDest('move')} disabled={deleting}
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#2a2d3e] text-white hover:bg-[#3a3d4e] disabled:opacity-50">
+            <Scissors size={12} />Mover para…
+          </button>
           {isAdmin && (
             <button onClick={deleteSelected} disabled={deleting}
               className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-red-600/90 text-white hover:bg-red-500 disabled:opacity-50">
@@ -805,6 +930,15 @@ function FileBrowser({ initialPath, onBack, clipboard, setClipboard }) {
       {mkdirOpen && <MkdirModal currentPath={path} onClose={() => setMkdirOpen(false)} onDone={() => browse(path)} />}
       {newFileOpen && <NewFileModal currentPath={path} onClose={() => setNewFileOpen(false)} onDone={() => browse(path)} />}
       {editorTarget && <EditorModal entry={editorTarget} onClose={() => setEditorTarget(null)} onSaved={() => browse(path)} />}
+      {pickDest && (
+        <DestinationPicker mode={pickDest} startPath={path} count={selected.size}
+          onClose={() => setPickDest(null)}
+          onPick={async dest => {
+            const op = pickDest
+            setPickDest(null)
+            await transfer(op, entries.filter(x => selected.has(x.path)), dest)
+          }} />
+      )}
       {contextMenu && (
         <ContextMenu {...contextMenu} clipboard={clipboard}
           onAction={handleAction} onClose={() => setContextMenu(null)} />
