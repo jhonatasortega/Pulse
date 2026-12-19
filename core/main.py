@@ -37,9 +37,33 @@ async def lifespan(app: FastAPI):
         psutil.cpu_percent(interval=None)
     except Exception:
         pass
+    _ensure_initial_admin()
     loop = asyncio.get_running_loop()
     loop.run_in_executor(None, _prewarm_store)
     yield
+
+
+def _ensure_initial_admin():
+    """First start with no users: create "admin" with a random password and show it once in the log."""
+    try:
+        from api.auth import _get_api_key
+        from services.user_service import ensure_initial_admin
+        password = ensure_initial_admin(api_key_configured=bool(_get_api_key()))
+    except Exception as e:
+        print(f"[Startup] Could not create the initial admin: {e}", flush=True)
+        return
+    if password:
+        bar = "=" * 60
+        print(
+            f"\n{bar}\n"
+            f"  Pulse: primeiro acesso\n"
+            f"  Usuário: admin\n"
+            f"  Senha:   {password}\n"
+            f"  Esta senha aparece só agora. Entre e troque em Usuários > Trocar senha.\n"
+            f"  Perdeu? docker exec -it pulse_backend python /app/reset_admin_password.py\n"
+            f"{bar}\n",
+            flush=True,
+        )
 
 
 def _prewarm_store():

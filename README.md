@@ -136,9 +136,12 @@ A beautiful, lightweight alternative to Portainer and CasaOS — with a macOS-in
 
 | Auth mode | How to enable |
 |-----------|--------------|
-| Multi-user | First access creates admin account |
+| Multi-user (default) | On first start Pulse creates the `admin` user with a random password, printed once in the container log |
 | API Key | Set `PULSE_API_KEY` env var |
-| No auth | Leave `PULSE_API_KEY` empty (dev only) |
+
+There is no default password. To see the first one: `docker logs pulse_backend 2>&1 | grep -A4 "primeiro acesso"`.
+Lost it? `docker exec -it pulse_backend python /app/reset_admin_password.py` prints a new one.
+Step by step: [INSTALL.md](INSTALL.md).
 
 ---
 
@@ -150,7 +153,9 @@ cd Pulse
 docker compose up -d --build
 ```
 
-Open `http://<your-server-ip>:3000` — on first access you'll create your admin account.
+Open `http://<your-server-ip>:3000` and log in as `admin` with the password printed in the log
+(`docker logs pulse_backend 2>&1 | grep -A4 "primeiro acesso"`). You'll be asked to choose a new one.
+Full guide: [INSTALL.md](INSTALL.md).
 
 ---
 

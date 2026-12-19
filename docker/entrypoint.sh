@@ -42,7 +42,7 @@ elif [ -n "${PULSE_API_KEY}" ]; then
 elif [ -f "${DATA_DIR}/auth.json" ]; then
   echo -e "   ${GRAY}├─${RESET} Auth             ${GREEN}enabled (saved key)${RESET}"
 else
-  echo -e "   ${GRAY}├─${RESET} Auth             ${YELLOW}first-access setup required${RESET}"
+  echo -e "   ${GRAY}├─${RESET} Auth             ${YELLOW}first start: admin password will be printed below${RESET}"
 fi
 
 echo -e "   ${GRAY}└─${RESET} Port             ${WHITE}3000${RESET}"
