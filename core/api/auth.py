@@ -6,14 +6,20 @@ Auth module — supports two modes:
 
 Credentials can arrive as:
   - HTTP headers:  X-Pulse-Key, X-Pulse-User, X-Pulse-Pass
-  - Query params:  ?key=, ?user=, ?pass=   (WebSocket / file downloads)
+  - WebSocket:     a "pulse.auth.<base64url json>" entry in Sec-WebSocket-Protocol (browsers
+                   can't set other headers on a WebSocket, and a URL ends up in logs)
+  - Downloads:     ?ticket=, a single-use ticket that expires in a minute (a plain link
+                   can't carry headers either)
+Credentials are never read from the URL.
 
 HTTPConnection is the base class for both Request and WebSocket,
 so this dependency works for all connection types.
 """
+import base64
 import json
 import os
 import secrets
+import time
 import tempfile
 import threading
 from pathlib import Path
@@ -83,17 +89,80 @@ def save_key(key: str) -> None:
 
 # ─── Credential extraction ────────────────────────────────────────────────────
 
+WS_PROTOCOL = "pulse"
+_WS_AUTH_PREFIX = "pulse.auth."
+
+
+def _ws_protocols(conn: HTTPConnection) -> list[str]:
+    raw = conn.headers.get("sec-websocket-protocol", "")
+    return [p.strip() for p in raw.split(",") if p.strip()]
+
+
+def _ws_creds(conn: HTTPConnection) -> dict:
+    for proto in _ws_protocols(conn):
+        if proto.startswith(_WS_AUTH_PREFIX):
+            token = proto[len(_WS_AUTH_PREFIX):]
+            try:
+                data = json.loads(base64.urlsafe_b64decode(token + "=" * (-len(token) % 4)))
+                return data if isinstance(data, dict) else {}
+            except Exception:
+                return {}
+    return {}
+
+
+def ws_subprotocol(websocket) -> str | None:
+    """The subprotocol to accept with: browsers drop a WebSocket whose offered protocol isn't echoed."""
+    return WS_PROTOCOL if WS_PROTOCOL in _ws_protocols(websocket) else None
+
+
+# ─── Download tickets ─────────────────────────────────────────────────────────
+
+_TICKET_TTL = 60
+_tickets: dict[str, tuple[dict, str, str, float]] = {}
+_tickets_lock = threading.Lock()
+
+
+def issue_ticket(user: dict, route: str, file_path: str) -> str:
+    """A one-time token for a plain link (file download) that can't send headers: one route, one file."""
+    ticket = secrets.token_urlsafe(32)
+    now = time.monotonic()
+    with _tickets_lock:
+        for t, entry in list(_tickets.items()):
+            if entry[3] < now:
+                del _tickets[t]
+        _tickets[ticket] = (dict(user), route, file_path, now + _TICKET_TTL)
+    return ticket
+
+
+def _consume_ticket(ticket: str, conn: HTTPConnection) -> dict | None:
+    with _tickets_lock:
+        entry = _tickets.pop(ticket, None)
+    if not entry:
+        return None
+    user, route, file_path, exp = entry
+    if exp < time.monotonic() or conn.scope.get("path", "") != route or conn.query_params.get("path") != file_path:
+        return None
+    return user
+
+
 def _get_creds(conn: HTTPConnection):
-    """Returns (api_key, username, password) from headers or query params."""
+    """Returns (api_key, username, password) from headers or, for WebSockets, the subprotocol."""
     h = conn.headers
-    q = conn.query_params
-    api_key  = h.get("x-pulse-key")  or q.get("key",  "")
-    username = h.get("x-pulse-user") or q.get("user", "")
-    password = h.get("x-pulse-pass") or q.get("pass", "")
+    ws = _ws_creds(conn) if conn.scope.get("type") == "websocket" else {}
+    api_key  = h.get("x-pulse-key")  or str(ws.get("key", "") or "")
+    username = h.get("x-pulse-user") or str(ws.get("user", "") or "")
+    password = h.get("x-pulse-pass") or str(ws.get("pass", "") or "")
     return api_key, username, password
 
 
 def _resolve_user(conn: HTTPConnection) -> dict | None:
+    ticket = conn.query_params.get("ticket")
+    if ticket:
+        user = _consume_ticket(ticket, conn)
+        if not user:
+            _raise_auth_error(conn, 401, "Link expirado; tente de novo")
+        return user
+
     api_key, username, password = _get_creds(conn)
 
     from services.user_service import any_users_exist
@@ -115,6 +184,8 @@ def _resolve_user(conn: HTTPConnection) -> dict | None:
 
 
 def _is_self_service_user_route(path: str, method: str) -> bool:
+    if path == "/api/files/download-ticket" and method == "POST":
+        return True  # a viewer may download; the ticket only replaces the password in the link
     if path == "/api/users/me/preferences" and method in ("GET", "PUT"):
         return True
     if path.startswith("/api/users/") and path.endswith("/change-password") and method == "POST":

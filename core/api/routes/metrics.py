@@ -2,6 +2,7 @@ import asyncio
 import docker
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, HTTPException
 from services import metrics_service
+from api.auth import ws_subprotocol
 
 router = APIRouter()
 
@@ -26,7 +27,7 @@ async def container_stats(name_or_id: str):
 
 @router.websocket("/ws")
 async def metrics_ws(websocket: WebSocket):
-    await websocket.accept()
+    await websocket.accept(subprotocol=ws_subprotocol(websocket))
     try:
         while True:
             data = await asyncio.to_thread(metrics_service.get_system_metrics)

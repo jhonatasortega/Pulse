@@ -231,7 +231,8 @@ def _run_update(version: str, container_name: str) -> None:
                 host_data: {"bind": "/app/data", "mode": "rw"},
             },
             environment={"PULSE_DATA_DIR": "/app/data"},
-            labels={"pulse.core": "true", "pulse.updater": "true", "pulse.managed": "false"},
+            labels={"pulse.core": "true", "pulse.updater": "true", "pulse.managed": "false",
+                    "pulse.icon": "/logo-update.svg", "pulse.display_name": "Atualizador do Pulse"},
             detach=True,
             auto_remove=True,
         )

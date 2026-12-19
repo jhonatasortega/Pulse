@@ -154,34 +154,49 @@ function UpdateBox({ latestTag, currentTag }) {
     return () => { if (timer.current) clearTimeout(timer.current) }
   }, []) // eslint-disable-line
 
+  // Each check gives up after 5 s: while the container is swapped, a request to the old Pulse can
+  // hang forever, and a hung request used to leave this screen stuck on "atualizando".
+  function withTimeout(promise, ms = 5000) {
+    return Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), ms))])
+  }
+
+  function finish() {
+    setStep('done'); setPhase('done'); setMessage(`Pulse atualizado para v${target}. Recarregando…`)
+    setTimeout(() => window.location.reload(), 2500)
+  }
+
   function poll() {
     timer.current = setTimeout(async () => {
+      if (Date.now() - startedAt.current > 10 * 60 * 1000) {
+        setPhase('failed')
+        setMessage('A atualização passou de 10 minutos sem o Pulse novo responder. Confira no Pi com "docker ps" e "docker logs pulse_backend".')
+        return
+      }
       try {
-        const h = await api.health()
-        if (h.version === target) {
-          setPhase('done'); setMessage(`Pulse atualizado para v${target}. Recarregando…`)
-          setTimeout(() => window.location.reload(), 2500)
-          return
-        }
-        const s = await api.system.updateStatus()
+        const h = await withTimeout(api.health())
+        if (h.version === target) { finish(); return }
+      } catch {
+        // Pulse is down for a moment while the container is swapped
+        setStep('swapping')
+        setMessage(STEP_LABEL.swapping)
+        poll()
+        return
+      }
+      try {
+        const s = await withTimeout(api.system.updateStatus())
         if (s.state === 'failed') {
           setPhase('failed'); setMessage(s.message || 'A atualização falhou'); setLogs(s.logs || '')
           return
         }
+        if (s.state === 'done' && s.current_version === target) { finish(); return }
         if (s.state) setStep(s.state)
         if (s.state === 'pulling') {
           setPull({ progress: s.progress || 0, downloaded: s.downloaded_bytes || 0, total: s.total_bytes || 0 })
         }
         setMessage(STEP_LABEL[s.state] || 'Atualizando…')
       } catch {
-        // API down for a moment: the container is being swapped
         setStep('swapping')
         setMessage(STEP_LABEL.swapping)
-      }
-      if (Date.now() - startedAt.current > 10 * 60 * 1000) {
-        setPhase('failed')
-        setMessage('A atualização está demorando mais de 10 minutos. Confira no Pi com "docker ps" e "docker logs pulse_backend".')
-        return
       }
       poll()
     }, 3000)

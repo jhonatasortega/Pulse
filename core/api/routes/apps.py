@@ -18,6 +18,7 @@ class InstallRequest(BaseModel):
 class ReconfigureRequest(BaseModel):
     env: dict
     restart_policy: Optional[str] = None
+    ports: Optional[List[dict]] = None  # [{host_ip, host_port, container_port, protocol}]; None keeps them
 
 
 class PortMapping(BaseModel):
@@ -444,7 +445,7 @@ def custom_install(req: CustomInstallRequest, background_tasks: BackgroundTasks)
 def reconfigure_app(app_id: str, req: ReconfigureRequest):
     """Update env vars / restart policy and recreate container."""
     try:
-        return app_service.reconfigure_app(app_id, req.env, req.restart_policy)
+        return app_service.reconfigure_app(app_id, req.env, req.restart_policy, req.ports)
     except ValueError as e:
         raise HTTPException(400, str(e))
     except Exception as e:

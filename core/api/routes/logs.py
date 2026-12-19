@@ -3,6 +3,7 @@ import threading
 import docker
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, HTTPException, Query
 from services import docker_service
+from api.auth import ws_subprotocol
 
 router = APIRouter()
 
@@ -20,7 +21,7 @@ def get_logs(name_or_id: str, tail: int = Query(100, ge=1, le=2000)):
 
 @router.websocket("/ws/{name_or_id}")
 async def stream_logs(websocket: WebSocket, name_or_id: str):
-    await websocket.accept()
+    await websocket.accept(subprotocol=ws_subprotocol(websocket))
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue = asyncio.Queue(maxsize=256)
     stop_event = threading.Event()

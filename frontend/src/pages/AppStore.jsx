@@ -8,6 +8,8 @@ import {
   Store, ToggleLeft, ToggleRight, Loader2, AlertCircle,
 } from 'lucide-react'
 import { askConfirm, confirmAction, showError } from '../components/Feedback'
+import { IconField } from '../components/IconField'
+import { PortsEditor, portsFromConfig, samePorts } from '../components/PortsEditor'
 
 const categoryColors = {
   web: 'bg-blue-500/10 text-blue-400',
@@ -232,6 +234,9 @@ function StackEditModal({ installed, onClose, onDone }) {
             Ao salvar, o Pulse reaplica o app inteiro com <span className="font-mono">docker compose up -d</span>.
           </p>
           {notes && <pre className="text-[11px] text-[#94a3b8] whitespace-pre-wrap bg-[#0f1117] border border-[#2a2d3e] rounded-lg p-3">{notes}</pre>}
+          <IconField iconKey={installed.project || installed.id}
+            defaultIcon={installed.default_icon_url || installed.template?.icon_url || installed.icon_url || ''} />
+          <p className="text-[11px] text-[#64748b]">As portas de um app de vários serviços ficam no <span className="font-mono">ports:</span> de cada serviço no docker-compose.yml abaixo.</p>
           <div>
             <div className="flex items-center justify-between mb-2">
               <label className="text-xs text-[#64748b] uppercase tracking-wider font-medium">Variáveis (.env)</label>
@@ -409,6 +414,9 @@ function InstallModal({ template, onClose, onDone }) {
 function ReconfigureModal({ installed, onClose, onDone }) {
   const [envRows, setEnvRows] = useState([])
   const [restart, setRestart] = useState('unless-stopped')
+  const [ports, setPorts]     = useState([])
+  const [origPorts, setOrigPorts] = useState(null) // null: ports not known (container missing), not editable
+  const [hostNet, setHostNet] = useState(false)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving]   = useState(false)
   const [error, setError]     = useState('')
@@ -443,6 +451,8 @@ function ReconfigureModal({ installed, onClose, onDone }) {
         if (cancelled) return
         setEnvRows(Object.entries(cfg.env || {}).map(([k, v]) => ({ k, v })))
         setRestart(cfg.restart_policy || 'unless-stopped')
+        const p = portsFromConfig(cfg)
+        setPorts(p); setOrigPorts(p); setHostNet(cfg.network_mode === 'host')
         setLoading(false)
       })
       .catch(loadFallback)
@@ -458,7 +468,11 @@ function ReconfigureModal({ installed, onClose, onDone }) {
     try {
       const env = {}
       envRows.forEach(({ k, v }) => { if (k.trim()) env[k.trim()] = v })
-      await api.apps.reconfigure(installed.id, env, restart)
+      const changedPorts = origPorts && !samePorts(ports, origPorts)
+      if (changedPorts && ports.some(p => !p.host_port || !p.container_port)) {
+        throw new Error('Preencha as duas portas de cada linha (no Raspberry e no container).')
+      }
+      await api.apps.reconfigure(installed.id, env, restart, changedPorts ? ports : undefined)
       notifyAppsChanged()
       onDone()
       onClose()
@@ -472,6 +486,9 @@ function ReconfigureModal({ installed, onClose, onDone }) {
         <div className="py-8 text-center text-[#64748b] text-sm">Carregando configuração...</div>
       ) : (
         <div className="space-y-5">
+          <IconField iconKey={installed.container_name || installed.id}
+            defaultIcon={installed.default_icon_url || installed.template?.icon_url || installed.icon_url || ''} />
+          {origPorts && <PortsEditor rows={ports} onChange={setPorts} hostNetwork={hostNet} />}
           <div>
             <label className="text-xs text-[#64748b] uppercase tracking-wider font-medium block mb-2">Restart Policy</label>
             <select value={restart} onChange={e => setRestart(e.target.value)}
@@ -503,7 +520,7 @@ function ReconfigureModal({ installed, onClose, onDone }) {
             </div>
           </div>
           {error && <p className="text-xs text-red-400">{error}</p>}
-          <p className="text-xs text-yellow-400/80">⚠ O container será recriado mantendo volumes e portas.</p>
+          <p className="text-xs text-yellow-400/80">⚠ O container será recriado mantendo os volumes{origPorts && !samePorts(ports, origPorts) ? ', com as portas novas' : ' e as portas'}.</p>
           <div className="flex gap-3">
             <button onClick={onClose} className="flex-1 py-2.5 bg-[#2a2d3e] text-[#94a3b8] rounded-lg text-sm hover:text-white">Cancelar</button>
             <button onClick={save} disabled={saving}

@@ -270,14 +270,13 @@ export default function Files() {
                   <td className="px-5 py-3">
                     <div className="flex items-center justify-end gap-1" onClick={e => e.stopPropagation()}>
                       {entry.type === 'file' && (
-                        <a
-                          href={api.files.downloadUrl(entry.path)}
-                          target="_blank" rel="noreferrer"
+                        <button
+                          onClick={() => api.files.download(entry.path).catch(e => showError(e.message))}
                           className="p-1.5 rounded-lg text-[#64748b] hover:text-indigo-400 hover:bg-indigo-500/10"
                           title="Download"
                         >
                           <Download size={13} />
-                        </a>
+                        </button>
                       )}
                       <button
                         onClick={() => setRenameTarget(entry)}

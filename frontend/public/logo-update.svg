@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <!-- Pulse logo with an update badge: the icon of the pulse_updater helper container -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#6366f1"/>
+      <stop offset="100%" stop-color="#a855f7"/>
+    </linearGradient>
+    <linearGradient id="bolt" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#e0e7ff"/>
+    </linearGradient>
+    <filter id="glow">
+      <feGaussianBlur stdDeviation="2" result="blur"/>
+      <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <rect width="64" height="64" rx="16" fill="url(#bg)"/>
+  <rect width="64" height="64" rx="16" fill="none" stroke="rgba(255,255,255,0.15)" stroke-width="1.5"/>
+  <path d="M36 8 L20 34 H30 L28 56 L44 30 H34 Z" fill="url(#bolt)" filter="url(#glow)"/>
+  <!-- Update badge: green circle with a circular arrow, bottom right -->
+  <circle cx="49" cy="49" r="13" fill="#22c55e" stroke="#13151f" stroke-width="3"/>
+  <path d="M55 47.5 A6.5 6.5 0 1 1 52.2 43.3" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round" fill="none"/>
+  <path d="M51.2 39.6 L55.4 43.2 L50.6 45.6 Z" fill="#ffffff"/>
+</svg>

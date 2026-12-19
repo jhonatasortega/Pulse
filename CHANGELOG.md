@@ -3,6 +3,24 @@
 Cada versão do Pulse tem uma tag `vX.Y.Z` e uma release no GitHub com as notas abaixo.
 Este arquivo também vai dentro da imagem, então a tela **Sobre** mostra as notas mesmo sem internet.
 
+## v1.3.4 — 2026-12-19
+
+### Segurança
+
+- **A senha não aparece mais em URL nem no log.** O painel mandava usuário e senha na URL das conexões em tempo real (métricas, logs, terminal), e o log do Pulse mostrava essa URL com a senha. Agora as credenciais vão num cabeçalho da conexão, e os downloads de arquivo usam um link que vale uma vez só, por um minuto. O Pulse não aceita mais senha na URL, e o log esconde qualquer senha, chave ou link de download que apareça numa URL.
+
+### Novidades
+
+- **Editar portas e ícone depois de instalar.** Em **Configurar** (apps da loja e instalados à mão) e na aba **Config** de um container, dá para mudar as portas publicadas (porta no Raspberry → porta no container); o Pulse recria o container com as portas novas e o botão **Abrir** acompanha a porta. O ícone também pode ser trocado ali, inclusive nos apps de vários serviços.
+- **Arquivos: seleção e ações em massa.** Um clique seleciona, o duplo clique continua abrindo. Ctrl/⌘ soma ou tira itens, Shift seleciona um intervalo, e há caixas de marcar (com "selecionar tudo"). Com itens selecionados: **Copiar para…** e **Mover para…** (a pasta de destino é escolhida numa janela do Pulse; pastas vão inteiras) e **Excluir** (com uma confirmação que mostra quantos e quais). Copiar, Recortar e Colar do menu do botão direito também valem para a seleção inteira. Se já existir no destino um item com o mesmo nome, o Pulse pergunta antes, com a opção de substituir ou pular. Copiar para a mesma pasta cria "nome (cópia)". Esc limpa a seleção.
+- **Ícone do atualizador:** o container `pulse_updater` aparece com o logo do Pulse e um selo de atualização.
+
+### Correções
+
+- **A tela de atualização não fica mais presa em "atualizando".** Cada verificação desiste depois de 5 segundos, e a tela recarrega sozinha assim que o Pulse novo responde; passando de 10 minutos, mostra o erro na própria janela.
+- O `index.html` não fica mais guardado em cache pelo navegador, então a interface nova aparece logo depois de atualizar.
+- A mensagem de abertura no log mostra a versão de verdade, em vez de "Version 1.0.0".
+
 ## v1.3.3 — 2026-12-19
 
 ### Melhorias
